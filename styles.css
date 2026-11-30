@@ -14,6 +14,7 @@
   --warn-text: #7a5300;
   --danger: #b42318;
   --today: #fffbe8;
+  --balance: #a65f00; /* v0.15.28: today's balance in the grid headers — deep amber, readable on white */
   --radius: 12px;
   --shadow: 0 1px 2px rgb(0 0 0 / 6%), 0 4px 16px rgb(0 0 0 / 6%);
   color-scheme: light;
@@ -35,6 +36,7 @@
     --warn-text: #f2cf7a;
     --danger: #ff6b5e;
     --today: #2a2715;
+    --balance: #ffb52e; /* v0.15.28: bright amber on dark */
     --shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 4px 16px rgb(0 0 0 / 30%);
     color-scheme: dark;
   }
@@ -479,8 +481,8 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 40%); }
   cursor: pointer; font-size: 18px; line-height: 1; font-weight: 600;
 }
 .acc-add:hover, .acc-rec:hover { background: var(--acc); color: var(--ink, #fff); border-color: var(--acc); }
-/* v0.15.27: today's balance in the grid headers given more weight than the end-of-month line */
-.acc-total { font-weight: 700; color: var(--text); font-size: 19px; line-height: 1.2; letter-spacing: -0.01em; margin-top: 2px; }
+/* v0.15.27: today's balance in the grid headers given more weight than the end-of-month line; v0.15.28: amber (--balance) */
+.acc-total { font-weight: 700; color: var(--balance); font-size: 19px; line-height: 1.2; letter-spacing: -0.01em; margin-top: 2px; }
 .acc-eom { font-size: 11px; color: var(--muted); opacity: 0.8; margin-top: 1px; }
 .clickable { cursor: pointer; }
 .grid tbody tr:hover td { background: var(--surface-2); }
