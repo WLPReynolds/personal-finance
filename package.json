@@ -1,6 +1,6 @@
 {
   "name": "finance-tracker",
-  "version": "0.15.27",
+  "version": "0.15.28",
   "description": "Personal finance tracking PWA - accounts, transactions, envelopes, trip mode, Drive sync",
   "type": "module",
   "scripts": {
