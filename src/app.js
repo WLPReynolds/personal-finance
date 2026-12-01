@@ -75,7 +75,7 @@ import { iosInstallState, hintBannerDue } from './lib/install-hint.js';
 import { monthDays, sparklineSvg } from './lib/sparkline.js';
 import { nextPayday, daysUntil, leftUntilPayday, spentThisMonth, spendComparison, comingUp, allWarnings } from './lib/month-card.js';
 
-export const APP_VERSION = '0.15.28';
+export const APP_VERSION = '0.15.29';
 
 const state = {
   // v0.14: `ledger` is what every screen draws from. With the joint account
@@ -1478,7 +1478,29 @@ function renderList(accounts) {
   const view = viewLedger();
   const banner = bannerCard(active, view, todayIso());
 
+  // v0.15.29: the sticky slot keeps the full banner's height in the page whether
+  // the card is full or compact, so collapsing never moves the rows. (It used to:
+  // the browser's scroll anchoring then shifted scrollY by the lost height, which
+  // flipped the card straight back, so it jittered at the threshold.)
   const bannerBar = h('div', { class: 'banner-bar' }, banner);
+  const bannerSlot = h('div', { class: 'banner-slot' }, bannerBar);
+  let compactBarH = 0;
+  let measuredWidth = 0;
+  function measureBanner() {
+    const wasCompact = banner.classList.contains('banner-compact');
+    bannerSlot.classList.add('banner-measuring'); // no transitions while measuring
+    bannerSlot.style.height = 'auto';
+    banner.classList.remove('banner-compact');
+    const fullH = bannerBar.offsetHeight;
+    banner.classList.add('banner-compact');
+    compactBarH = bannerBar.offsetHeight;
+    banner.classList.toggle('banner-compact', wasCompact);
+    void bannerBar.offsetHeight; // settle the real state before transitions come back
+    bannerSlot.classList.remove('banner-measuring');
+    bannerSlot.style.height = `${fullH}px`;
+    measuredWidth = window.innerWidth;
+    return fullH;
+  }
   const eomEl = banner.querySelector('.banner-eom');
   const today = todayIso();
 
@@ -1505,7 +1527,11 @@ function renderList(accounts) {
     const openY = state.listOpenScrollY ?? 0;
     const threshold = openY + 25;
     const expandThreshold = openY + 10;
-    const shouldBeCompact = isCompact ? window.scrollY > expandThreshold : window.scrollY > threshold;
+    // Only go compact once the rows have scrolled up to where the compact card ends,
+    // so there's never a blank strip between the small card and the first row.
+    const rowsReachCompactCard = feed.getBoundingClientRect().top <= bannerSlot.getBoundingClientRect().top + compactBarH;
+    const pastThreshold = isCompact ? window.scrollY > expandThreshold : window.scrollY > threshold;
+    const shouldBeCompact = rowsReachCompactCard && pastThreshold;
     banner.classList.toggle('banner-compact', shouldBeCompact);
 
     if (eomEl) {
@@ -1539,10 +1565,15 @@ function renderList(accounts) {
   };
 
   window.addEventListener('scroll', onScroll, { passive: true });
-  window.addEventListener('resize', onScroll, { passive: true });
+  // Phone browsers fire resize as the address bar hides; only a width change re-measures.
+  const onResize = () => {
+    if (window.innerWidth !== measuredWidth) measureBanner();
+    onScroll();
+  };
+  window.addEventListener('resize', onResize, { passive: true });
   listScrollCleanup = () => {
     window.removeEventListener('scroll', onScroll);
-    window.removeEventListener('resize', onScroll);
+    window.removeEventListener('resize', onResize);
     listScrollCleanup = null;
   };
 
@@ -1615,12 +1646,12 @@ function renderList(accounts) {
   const more = horizonControl('horizon-list');
   if (more) feed.append(h('li', { class: 'horizon-li' }, more));
 
-  const wrap = h('div', { class: 'list-view' }, tabs, bannerBar, feed);
+  const wrap = h('div', { class: 'list-view' }, tabs, bannerSlot, feed);
   addSwipe(wrap, accounts);
   app.replaceChildren(wrap);
   tabs.querySelector('.tab-active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 
-  const bannerH = bannerBar.offsetHeight || banner.offsetHeight;
+  const bannerH = measureBanner() || banner.offsetHeight;
   if (bannerH) {
     feed.style.setProperty('--banner-bar-h', `${bannerH}px`);
   }
