@@ -206,12 +206,20 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 40%); }
   border: 1px solid var(--line-strong); background: var(--surface); border-radius: 999px; padding: 8px 14px; min-height: 40px; cursor: pointer; font-weight: 600; font-size: 14px;
 }
 .tab-active { border-color: var(--acc); box-shadow: inset 0 0 0 1px var(--acc); }
-.banner-bar {
+/* v0.15.29: the sticky slot holds the full banner's height (set in JS) in both states,
+   so the rows never move when the card collapses; below the compact card it is
+   see-through and lets taps reach the rows scrolling underneath. */
+.banner-slot {
   position: sticky;
   top: calc(57px + 61px + env(safe-area-inset-top, 0px));
   z-index: 9;
+  pointer-events: none;
+}
+.banner-slot.banner-measuring, .banner-slot.banner-measuring * { transition: none !important; }
+.banner-bar {
   background: var(--bg);
   padding: 0 0 6px;
+  pointer-events: auto;
 }
 .banner {
   position: relative;
