@@ -75,7 +75,7 @@ import { iosInstallState, hintBannerDue } from './lib/install-hint.js';
 import { monthDays, sparklineSvg } from './lib/sparkline.js';
 import { nextPayday, daysUntil, leftUntilPayday, spentThisMonth, spendComparison, comingUp, allWarnings } from './lib/month-card.js';
 
-export const APP_VERSION = '0.15.29';
+export const APP_VERSION = '0.15.30';
 
 const state = {
   // v0.14: `ledger` is what every screen draws from. With the joint account
@@ -1571,9 +1571,20 @@ function renderList(accounts) {
     onScroll();
   };
   window.addEventListener('resize', onResize, { passive: true });
+  // v0.15.30: the pills and the banner stick below the real heights of the top bar and the
+  // pills strip (CSS --topbar-h / --tabs-h), not hard-coded ones — a guessed 61px for the
+  // 60px strip left a 1px gap that rows showed through while scrolling.
+  const topbar = document.querySelector('.topbar');
+  const root = document.documentElement;
+  function setStickyOffsets() {
+    if (topbar) root.style.setProperty('--topbar-h', `${topbar.getBoundingClientRect().height}px`);
+    if (tabs.isConnected) root.style.setProperty('--tabs-h', `${tabs.getBoundingClientRect().height}px`);
+  }
+  const stickyObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(setStickyOffsets) : null;
   listScrollCleanup = () => {
     window.removeEventListener('scroll', onScroll);
     window.removeEventListener('resize', onResize);
+    stickyObserver?.disconnect();
     listScrollCleanup = null;
   };
 
@@ -1650,6 +1661,9 @@ function renderList(accounts) {
   addSwipe(wrap, accounts);
   app.replaceChildren(wrap);
   tabs.querySelector('.tab-active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  setStickyOffsets();
+  if (topbar) stickyObserver?.observe(topbar);
+  stickyObserver?.observe(tabs);
 
   const bannerH = measureBanner() || banner.offsetHeight;
   if (bannerH) {
