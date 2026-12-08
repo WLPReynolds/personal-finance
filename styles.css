@@ -198,7 +198,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 40%); }
 .list-view { padding-bottom: 96px; max-width: 720px; margin: 0 auto; min-height: calc(100dvh - 60px); }
 .tabs {
   display: flex; gap: 6px; overflow-x: auto; padding: 10px 12px; scrollbar-width: none;
-  position: sticky; top: calc(57px + env(safe-area-inset-top, 0px)); z-index: 10; background: var(--bg);
+  position: sticky; top: var(--topbar-h, calc(57px + env(safe-area-inset-top, 0px))); z-index: 10; background: var(--bg);
 }
 .tabs::-webkit-scrollbar { display: none; }
 .tab {
@@ -206,12 +206,14 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 40%); }
   border: 1px solid var(--line-strong); background: var(--surface); border-radius: 999px; padding: 8px 14px; min-height: 40px; cursor: pointer; font-weight: 600; font-size: 14px;
 }
 .tab-active { border-color: var(--acc); box-shadow: inset 0 0 0 1px var(--acc); }
-/* v0.15.29: the sticky slot holds the full banner's height (set in JS) in both states,
+/* v0.15.30: --topbar-h and --tabs-h are the real heights, measured in JS (renderList), so the
+   banner sits flush under the pills — the old hard-coded 61px left a 1px gap rows showed through.
+   v0.15.29: the sticky slot holds the full banner's height (set in JS) in both states,
    so the rows never move when the card collapses; below the compact card it is
    see-through and lets taps reach the rows scrolling underneath. */
 .banner-slot {
   position: sticky;
-  top: calc(57px + 61px + env(safe-area-inset-top, 0px));
+  top: calc(var(--topbar-h, calc(57px + env(safe-area-inset-top, 0px))) + var(--tabs-h, 60px));
   z-index: 9;
   pointer-events: none;
 }
@@ -437,7 +439,7 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / 40%); }
   }
 }
 /* jumping to today: land the day heading just below the sticky top bar + account tabs + banner */
-.feed .day { scroll-margin-top: calc(57px + 61px + var(--banner-bar-h, 44px) + env(safe-area-inset-top, 0px)); }
+.feed .day { scroll-margin-top: calc(var(--topbar-h, calc(57px + env(safe-area-inset-top, 0px))) + var(--tabs-h, 60px) + var(--banner-bar-h, 44px)); }
 .horizon-li { padding-top: 10px; }
 .entry-main { flex: 1; min-width: 0; display: grid; }
 .entry-desc { display: flex; min-width: 0; white-space: nowrap; font-weight: 500; }
