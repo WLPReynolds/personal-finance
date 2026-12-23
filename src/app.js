@@ -77,7 +77,7 @@ import { iosInstallState, hintBannerDue } from './lib/install-hint.js';
 import { monthDays, sparklineSvg } from './lib/sparkline.js';
 import { nextPayday, daysUntil, leftUntilPayday, spentThisMonth, spendComparison, comingUp, allWarnings } from './lib/month-card.js';
 
-export const APP_VERSION = '0.15.31';
+export const APP_VERSION = '0.15.32';
 
 const state = {
   // v0.14: `ledger` is what every screen draws from. With the joint account

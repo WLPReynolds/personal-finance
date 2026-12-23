@@ -4,7 +4,10 @@ Personal finance PWA — replaces the Budget/Monzo Pots/Holiday Spends spreadshe
 Same pattern as the ticket tracker: static PWA on GitHub Pages, deployed
 manually via the GitHub web UI, zero npm dependencies.
 
-## Status: v0.15.31 — Expense receipts in your own Drive; v0.15.9 — PDF receipts, line icons; v0.15.8 — Expense claims, neutral first-run setup, iPhone ≡ install step; v0.15.6 — An open tab notices a newer version; v0.15.5 — Export pills only for accounts with data in the dates; v0.15.4 — Export to Excel; v0.15.3 — Weekly and Fortnightly repeats; v0.15.2 — Find shows only the account pills with a match; v0.15.1 — History search shows only accounts with a match; v0.15.0 — Find: history + live in one search; v0.14.10: history search from 3 letters; v0.14.9: history window; v0.14.8: history imported from Excel (read only); v0.14.6: ring-fenced money back fix, grid order
+## Status: v0.15.32 — PDF label on receipt tiles; v0.15.31 — Expense receipts in your own Drive; v0.15.9 — PDF receipts, line icons; v0.15.8 — Expense claims, neutral first-run setup, iPhone ≡ install step; v0.15.6 — An open tab notices a newer version; v0.15.5 — Export pills only for accounts with data in the dates; v0.15.4 — Export to Excel; v0.15.3 — Weekly and Fortnightly repeats; v0.15.2 — Find shows only the account pills with a match; v0.15.1 — History search shows only accounts with a match; v0.15.0 — Find: history + live in one search; v0.14.10: history search from 3 letters; v0.14.9: history window; v0.14.8: history imported from Excel (read only); v0.14.6: ring-fenced money back fix, grid order
+
+**v0.15.32:** a PDF receipt's tile is a page with a red **PDF** label. A receipt still only in Drive shows
+what it is (PDF or picture) with a small cloud, instead of just a cloud.
 
 **v0.15.31: receipts in your own Drive** (design: Project doc `claude/receipts-sync-design.md`)
 - With Drive sync on, expense receipts are uploaded to **Finance/Receipts** as ordinary JPEGs and PDFs
