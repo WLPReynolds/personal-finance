@@ -7,7 +7,7 @@
 import {
   loadLedger, saveLedger, loadMeta, saveMeta, loadSyncState, saveSyncState, loadBankHolidays, saveBankHolidays, requestPersistence,
   loadVaultHeader, saveVaultHeader, setVaultKey, rekeyAll, wipeDevice, flushWrites, loadAuthCache, saveAuthCache,
-  loadTrackerEstimates, saveTrackerEstimates, loadParkingShare, saveParkingShare,
+  loadTrackerEstimates, saveTrackerEstimates, loadParkingShare, saveParkingShare, loadReceiptSync, saveReceiptSync,
   loadJointLedger, saveJointLedger, loadJointSyncState, saveJointSyncState, loadJointSettings, saveJointSettings, removeJointData,
   photoBackend,
 } from './store.js';
@@ -24,6 +24,8 @@ import { createExportUI } from './export-ui.js';
 import { liveExportRows } from './lib/excel-export.js';
 import { createExpensesUI } from './expenses-ui.js';
 import { createPhotoLibrary, memoryPhotoBackend } from './lib/photos.js';
+import { addRefs, droppedDriveIds } from './lib/receipts.js';
+import { syncReceipts, fetchReceipt, personKey } from './lib/receipts-sync.js';
 import { claimsOn } from './lib/expenses.js';
 import { archiveLinks, linkDecisions, setArchiveLinks } from './lib/finder.js';
 import {
@@ -75,7 +77,7 @@ import { iosInstallState, hintBannerDue } from './lib/install-hint.js';
 import { monthDays, sparklineSvg } from './lib/sparkline.js';
 import { nextPayday, daysUntil, leftUntilPayday, spentThisMonth, spendComparison, comingUp, allWarnings } from './lib/month-card.js';
 
-export const APP_VERSION = '0.15.30';
+export const APP_VERSION = '0.15.31';
 
 const state = {
   // v0.14: `ledger` is what every screen draws from. With the joint account
@@ -105,6 +107,7 @@ const state = {
   holidayInfo: { source: 'built-in', fetchedAt: null, lastYear: lastKnownYear(BUILT_IN_BANK_HOLIDAYS) },
   vault: null, // v0.10: the passphrase lock's header while it's on (this device only)
   tracker: null, // v0.11: the ticket tracker's figures as last read from Drive (this device only)
+  receiptSync: { trash: [] }, // v0.15.31: { trash, key, email, error } — receipts in Drive (this device only)
   parkingShare: null, // v0.15.25: what this device last saw of parking-transactions.json (this device only)
   envView: null, // v0.12: { accountId, envelopeId } shown in the envelopes dialog (undefined id = all envelopes)
 };
@@ -548,6 +551,7 @@ const sync = createSyncEngine({
     saveSyncState,
   },
   afterSync: async (token) => {
+    runReceipts(token); // v0.15.31: not waited for, so a big PDF never holds up the next sync
     try { await checkTracker(token); } finally { await shareParking(token); } // v0.15.25
   },
 });
@@ -606,10 +610,16 @@ const exportUI = createExportUI({
   deliver: (file, name, share) => shareOrDownload(file, name, share, 'Personal Finance export'),
 });
 
-// ---- v0.15.8: expense claims (src/expenses-ui.js); photos on this device only (lib/photos.js)
+// ---- v0.15.8: expense claims (src/expenses-ui.js); receipts: lib/photos.js, and in Drive lib/receipts-sync.js
+const photoLibrary = createPhotoLibrary(typeof indexedDB === 'undefined' ? memoryPhotoBackend() : photoBackend);
 const expensesUI = createExpensesUI({
   h, $, toast, openDialog, confirmBox, alertBox, isOpen,
-  photos: createPhotoLibrary(typeof indexedDB === 'undefined' ? memoryPhotoBackend() : photoBackend),
+  photos: photoLibrary,
+  syncOn: () => sync.isEnabled(),
+  receiptKey: () => state.receiptSync.key ?? null,
+  receiptStatus: () => ({ error: state.receiptSync.error ?? null }),
+  receiptsChanged: () => scheduleSync(),
+  fetcher: () => receiptFetcher(),
   ledger: () => state.ledger,
   accountById: (id) => accountById(id),
   commit: (next, message) => commit(next, message),
@@ -837,6 +847,72 @@ function parkingSection() {
     on || state.parkingShare ? h('p', { class: `small ${on && state.parkingShare?.error ? 'warn' : 'muted'}`, id: 'parkingStatusLine' }, on ? parkingStatusText() : 'Off. Parking ticks you’ve made are kept for when it’s back on.') : null,
     on && sync.isEnabled() ? h('button', { type: 'button', class: 'btn-secondary', onclick: shareParkingFromTap }, 'Share now') : null,
     !sync.isEnabled() && !on ? h('p', { class: 'small muted' }, 'Needs Google Drive sync on.') : null);
+}
+
+// ------------------------------------------------------------------ v0.15.31 expense receipts in Drive
+
+/** Whose receipts these are: set from the Google account in use, once a sync has reached Drive. */
+async function receiptPerson(token) {
+  const email = sync.getState().email ?? (await syncDrive.whoAmI(token));
+  if (email && email !== state.receiptSync.email) {
+    // another Google account: files waiting for the bin belong to the last one
+    state.receiptSync = { trash: state.receiptSync.email ? [] : state.receiptSync.trash, email, key: await personKey(email) };
+    await saveReceiptSync(state.receiptSync);
+  }
+  return state.receiptSync.key ?? null;
+}
+
+let receiptsBusy = false;
+let receiptsAgain = null; // a sync finished while a run was going: run once more, with its token
+/**
+ * After a sync that reached Drive: upload receipts that aren't there yet, tidy
+ * up removed ones. Runs on its own; a problem is shown in ⚙ → Expense claims
+ * and retried on the next sync. Skipped while a clash is waiting.
+ */
+async function runReceipts(token) {
+  if (receiptsBusy) { receiptsAgain = token; return; }
+  if (sync.getState().status === 'conflicts' || (jointActive() && jointSync.getState().status === 'conflicts')) return;
+  receiptsBusy = true;
+  try {
+    const me = await receiptPerson(token);
+    if (!me) return;
+    const rec = state.receiptSync;
+    const before = JSON.stringify(rec);
+    const r = await syncReceipts({
+      drive: syncDrive, token, library: photoLibrary, me, record: rec,
+      ledger: () => state.ledger,
+      // a message box is waiting for an answer about the data as it is: leave it be, the next sync adds them
+      saveRefs: async (refs) => {
+        if (isOpen('msgDialog')) return;
+        const next = addRefs(state.ledger, refs);
+        if (next !== state.ledger) await commit(next);
+      },
+    });
+    rec.error = r.error;
+    if (JSON.stringify(rec) !== before) await saveReceiptSync(rec);
+    if (r.uploaded || r.removedHere) expensesUI.refresh();
+    if ((r.uploaded || r.error) && isOpen('settingsDialog') && settingsPage === 'expenses') renderSettings();
+  } catch (err) {
+    if (!err?.auth) console.warn('Receipts:', err); // an expired sign-in: the next sync asks for it
+  } finally {
+    receiptsBusy = false;
+    if (receiptsAgain) { const t = receiptsAgain; receiptsAgain = null; runReceipts(t); }
+  }
+}
+
+/**
+ * Fetching receipts from Drive. Call straight from a tap (Android rule: it may
+ * open Google's window); the function it returns can then be used for several.
+ */
+function receiptFetcher() {
+  const token = sync.withSyncToken(async (t) => t, { interactive: true });
+  token.catch(() => {}); // reported by whoever asks for a receipt
+  return async (tx, id) => {
+    const t = await token;
+    const me = await receiptPerson(t);
+    const now = state.ledger.transactions.find((x) => x.id === tx.id) ?? tx;
+    return fetchReceipt({ drive: syncDrive, token: t, library: photoLibrary, me, tx: now, id });
+  };
 }
 
 let syncTimer = null;
@@ -1070,6 +1146,12 @@ async function commit(nextLedger, message) {
   } catch (err) {
     toast(`Couldn't save: ${err.message}`, 'error');
     return;
+  }
+  // v0.15.31: receipts this change stopped using go to Drive's bin after the next sync
+  const dropped = droppedDriveIds(state.ledger, nextLedger, state.receiptSync.key);
+  if (dropped.length) {
+    state.receiptSync.trash.push(...dropped);
+    saveReceiptSync(state.receiptSync).catch(() => { /* kept in memory this session */ });
   }
   return commitParts({ personal: parts.personalChanged ? parts.personal : null, joint: parts.jointChanged ? parts.joint : null }, message);
 }
@@ -4042,7 +4124,9 @@ function renderSettings() {
           await removeJointData();
           state.joint = null;
           await archiveUI.eraseLocal(); // v0.14.8: the imported history too (its Drive files are untouched)
-          await expensesUI.eraseLocal(); // v0.15.8: and the receipts
+          await expensesUI.eraseLocal(); // v0.15.8: and the receipts (their Drive files are untouched)
+          state.receiptSync = { trash: [] };
+          await saveReceiptSync(state.receiptSync);
           state.meta = {};
           await saveMeta(state.meta);
           dlg.close();
@@ -4876,6 +4960,7 @@ async function boot() {
     state.meta = await loadMeta();
     state.tracker = (await loadTrackerEstimates().catch(() => null)) ?? null;
     state.parkingShare = (await loadParkingShare().catch(() => null)) ?? null;
+    state.receiptSync = (await loadReceiptSync().catch(() => null)) ?? { trash: [] };
   } catch (err) {
     app.replaceChildren(h('div', { class: 'card' }, h('h2', {}, 'Storage unavailable'), h('p', {}, `This browser blocked local storage (${err.message}). Private/incognito windows often do this.`)));
     return;

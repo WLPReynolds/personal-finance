@@ -5,7 +5,7 @@
  * phone still on the old version" problem. Bump VERSION on each deploy
  * anyway so old caches get cleaned up.
  */
-const VERSION = '0.15.30';
+const VERSION = '0.15.31';
 const CACHE = `finance-tracker-${VERSION}`;
 const SHELL = [
   './',
@@ -58,6 +58,8 @@ const SHELL = [
   'src/expenses-ui.js',
   'src/lib/expenses.js',
   'src/lib/photos.js',
+  'src/lib/receipts.js',
+  'src/lib/receipts-sync.js',
 ];
 
 self.addEventListener('install', (event) => {

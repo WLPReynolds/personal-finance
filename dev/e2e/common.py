@@ -84,6 +84,7 @@ except ImportError:
 # Requests must carry 'Bearer test-token' (what the fake sign-ins hand out).
 drive = {}  # id -> dict(name, parent, folder, text, version, trashed, mime)
 log = []
+pending_uploads = {}
 
 def handle(route, request):
     url = urllib.parse.urlparse(request.url)
@@ -101,6 +102,8 @@ def handle(route, request):
         f = drive.get(m.group(1))
         if not f: return js({'error': {'message': 'not found'}}, 404)
         if qs.get('alt') == ['media']:
+            if f.get('data') is not None:  # v0.15.31: a receipt
+                return route.fulfill(status=200, body=f['data'], content_type=f['mime'])
             return route.fulfill(status=200, body=f['text'], content_type='application/json')
         return js({'id': m.group(1), 'trashed': f['trashed'], 'mimeType': f['mime'], 'version': str(f['version'])})
     if m and request.method == 'DELETE':  # v0.9: pruning old backups
@@ -143,9 +146,22 @@ def handle(route, request):
         drive[fid] = dict(name=meta['name'], parent=(meta.get('parents') or [None])[0], folder=True, text=None, version=1, trashed=False, mime=meta['mimeType'])
         return js({'id': fid})
     if path == '/upload/drive/v3/files' and request.method == 'POST':
+        if qs['uploadType'] == ['resumable']:  # v0.15.31: over 5 MB, step 1 of 2
+            meta = json.loads(request.post_data)
+            fid = f'f{next(ids)}'
+            pending_uploads[fid] = meta
+            return route.fulfill(status=200, body='', headers={'Location': f'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id={fid}', 'Access-Control-Expose-Headers': 'Location', 'Access-Control-Allow-Origin': '*'})
         assert qs['uploadType'] == ['multipart']
         ctype = request.headers['content-type']
         boundary = ctype.split('boundary=')[1]
+        raw = request.post_data_buffer
+        if raw and b'Content-Type: application/json; charset=UTF-8\r\n\r\n' in raw and raw.count(b'Content-Type: application/json') == 1:  # v0.15.31: a receipt
+            sep = b'--' + boundary.encode()
+            _, head, content, _ = raw.split(sep)
+            meta = json.loads(head.split(b'\r\n\r\n', 1)[1])
+            fid = f'f{next(ids)}'
+            drive[fid] = dict(name=meta['name'], parent=meta['parents'][0], folder=False, text=None, data=content.split(b'\r\n\r\n', 1)[1][:-2], version=1, trashed=False, mime=meta['mimeType'])
+            return js({'id': fid})
         parts = [p for p in request.post_data.split('--' + boundary) if p.strip() and p.strip() != '--']
         bodies = [p.split('\r\n\r\n', 1)[1].rstrip('\r\n') for p in parts]
         meta = json.loads(bodies[0]); text = bodies[1]
@@ -153,6 +169,10 @@ def handle(route, request):
         fid = f'f{next(ids)}'
         drive[fid] = dict(name=meta['name'], parent=meta['parents'][0], folder=False, text=text, version=1, trashed=False, mime=meta['mimeType'])
         return js({'id': fid, 'version': '1'})
+    if path == '/upload/drive/v3/files' and request.method == 'PUT':  # v0.15.31: step 2 of 2
+        fid = qs['upload_id'][0]; meta = pending_uploads.pop(fid)
+        drive[fid] = dict(name=meta['name'], parent=meta['parents'][0], folder=False, text=None, data=request.post_data_buffer, version=1, trashed=False, mime=meta['mimeType'])
+        return js({'id': fid})
     m = re.fullmatch(r'/upload/drive/v3/files/([^/]+)', path)
     if m and request.method == 'PATCH':
         assert qs['uploadType'] == ['media']

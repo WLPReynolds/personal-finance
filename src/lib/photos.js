@@ -1,16 +1,18 @@
 /**
- * v0.15.8: receipts for expense claims — kept on THIS device only.
+ * v0.15.8: receipts for expense claims — this device's copies.
  * v0.15.9: a receipt is a photo (shrunk before storing) or a PDF (kept as it is).
- *
- * Never uploaded, never in the ledger, the joint file, a backup or an export:
- * the ledger only ever holds `entry.expense` (lib/expenses.js), and photos are
- * found by the entry's id. So a photo attached on one device isn't on another
- * (it travels by Share instead).
+ * v0.15.31: with Drive sync on, each receipt also goes to the person's own
+ * Drive (lib/receipts-sync.js) and their other devices fetch it when it's
+ * opened. Without sync, it stays on this device as before. The file itself is
+ * never in the ledger, the joint file, a backup or an export; only a
+ * reference to it is (lib/receipts.js).
  *
  * The library works over a small backend so it can be tested in Node:
- *   list()            → [{ id, entryId, size, type, addedAt, name? }]   (no file data)
+ *   list()            → [{ id, entryId, size, type, addedAt, name?, tried?, driveId?, driveFor? }]   (no file data)
+ *                       driveId / driveFor: its file in that person's Drive, once it's there
  *   get(id)           → Blob | null
  *   put(meta, blob)   → store one photo
+ *   patch(id, fields) → change a photo's details, not its data (nothing if it's gone)
  *   remove(ids)       → delete those photos
  * The real backend is IndexedDB, in its own database (store.js), encrypted
  * while the passphrase lock is on.
@@ -56,6 +58,10 @@ export function createPhotoLibrary(backend) {
       return meta;
     },
     get: (id) => backend.get(id),
+    /** v0.15.31: note where it is in Drive. */
+    patch: (id, fields) => backend.patch(id, fields),
+    /** v0.15.31: store one fetched from Drive, keeping its id and details. */
+    keep: (meta, blob) => backend.put(meta, blob),
     async remove(ids) {
       if (ids.length) await backend.remove(ids);
     },
@@ -79,6 +85,7 @@ export function memoryPhotoBackend() {
     async list() { return [...metas.values()].map((m) => ({ ...m })); },
     async get(id) { return blobs.get(id) ?? null; },
     async put(meta, blob) { metas.set(meta.id, { ...meta }); blobs.set(meta.id, blob); },
+    async patch(id, fields) { if (metas.has(id)) metas.set(id, { ...metas.get(id), ...fields }); },
     async remove(ids) { for (const id of ids) { metas.delete(id); blobs.delete(id); } },
   };
 }

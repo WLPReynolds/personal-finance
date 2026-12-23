@@ -4,7 +4,18 @@ Personal finance PWA — replaces the Budget/Monzo Pots/Holiday Spends spreadshe
 Same pattern as the ticket tracker: static PWA on GitHub Pages, deployed
 manually via the GitHub web UI, zero npm dependencies.
 
-## Status: v0.15.9 — PDF receipts, line icons; v0.15.8 — Expense claims, neutral first-run setup, iPhone ≡ install step; v0.15.6 — An open tab notices a newer version; v0.15.5 — Export pills only for accounts with data in the dates; v0.15.4 — Export to Excel; v0.15.3 — Weekly and Fortnightly repeats; v0.15.2 — Find shows only the account pills with a match; v0.15.1 — History search shows only accounts with a match; v0.15.0 — Find: history + live in one search; v0.14.10: history search from 3 letters; v0.14.9: history window; v0.14.8: history imported from Excel (read only); v0.14.6: ring-fenced money back fix, grid order
+## Status: v0.15.31 — Expense receipts in your own Drive; v0.15.9 — PDF receipts, line icons; v0.15.8 — Expense claims, neutral first-run setup, iPhone ≡ install step; v0.15.6 — An open tab notices a newer version; v0.15.5 — Export pills only for accounts with data in the dates; v0.15.4 — Export to Excel; v0.15.3 — Weekly and Fortnightly repeats; v0.15.2 — Find shows only the account pills with a match; v0.15.1 — History search shows only accounts with a match; v0.15.0 — Find: history + live in one search; v0.14.10: history search from 3 letters; v0.14.9: history window; v0.14.8: history imported from Excel (read only); v0.14.6: ring-fenced money back fix, grid order
+
+**v0.15.31: receipts in your own Drive** (design: Project doc `claude/receipts-sync-design.md`)
+- With Drive sync on, expense receipts are uploaded to **Finance/Receipts** as ordinary JPEGs and PDFs
+  after each sync, including ones added by earlier versions. Your other devices show them with a cloud
+  icon and fetch each one when it's tapped or shared. With sync off, they stay on the device as before.
+- The entry holds only references (`entry.receipts`, beside `expense`), merged on their own so a
+  background upload never causes a clash. Removing a receipt, unmarking the claim, deleting the entry or
+  ⚙ **Delete receipts of paid claims** puts the Drive file in Drive's bin and removes other devices' copies.
+- ⚙ → Expense claims says how many are in Drive or waiting. Code: `src/lib/receipts.js`,
+  `src/lib/receipts-sync.js`. Joint receipts go to the Drive of whoever added them; sending them to the
+  other person comes with joint sharing.
 
 **v0.15.9:** receipts can be **PDFs** as well as photos (iPhone: Choose File opens the Files app).
 PDFs are kept as they are, up to 10 MB each, shown as a document tile with the file name; tapping a
@@ -25,7 +36,7 @@ showed as broken images.
   move a claim on, untick to move it back; **Add from recent entries** (last 60 days) fills several in
   turn; **Select to share** → the Share sheet with the photos and a text summary (or, where the
   browser can't share files, the photos download and the text is copied).
-- Photos are kept **on this device only** (their own IndexedDB database, encrypted while the lock is
+- (Until v0.15.31, see above) Photos are kept **on this device only** (their own IndexedDB database, encrypted while the lock is
   on), never in the ledger, Drive, backups or exports. ⚙ → **Delete photos of paid claims** removes
   only Paid claims' photos, after saying how many and how much space. Deleting an entry, or unticking
   Business expense, deletes its photos (it asks first).
