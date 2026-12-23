@@ -62,6 +62,18 @@ export function createFakeDrive() {
       this.calls.push('update');
       return { id, version: String(f.version) };
     },
+    /** v0.15.31 receipts. hooks.loseReply: the file is made but the answer never arrives. */
+    async createBlobFile(token, folderId, name, blob, type) {
+      check();
+      if (hooks.duringBlob) { const fn = hooks.duringBlob; hooks.duringBlob = null; await fn(); }
+      const id = `file${nextId++}`;
+      items.set(id, { id, name, parent: folderId, folder: false, blob, type, version: 1, trashed: false });
+      this.calls.push('blob');
+      if (hooks.loseReply) { hooks.loseReply = false; throw new Error("Couldn't reach Google Drive — check your connection"); }
+      return { id };
+    },
+    async downloadBlob(token, id) { check(); this.calls.push('downloadBlob'); return items.get(id)?.blob ?? null; },
+    receipts() { return [...items.values()].filter((f) => f.blob && !f.trashed); },
     async listFiles(token, folderId) {
       check();
       return [...items.values()].filter((f) => !f.folder && !f.trashed && f.parent === folderId)

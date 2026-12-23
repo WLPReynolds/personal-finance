@@ -21,8 +21,11 @@
  * automatically. Only records changed differently on both sides come back
  * as conflicts for the caller (the UI) to resolve.
  *
- * (Not wired into the UI yet — the local-only test build doesn't need it.)
+ * v0.15.31: an entry's receipt references are the one field merged on its own.
+ * Uploading a receipt writes them in the background, and that must never show
+ * up as a clash with something the person did.
  */
+import { mergeReceipts } from './receipts.js';
 
 /**
  * @typedef {Object} MergeConflict
@@ -45,6 +48,7 @@
  * @returns {{ merged: Array<Object>, conflicts: MergeConflict[] }}
  */
 export function mergeCollection(base, local, remote, entityType) {
+  if (entityType === 'transaction') ({ local, remote } = alignReceipts(base, local, remote));
   const baseMap = toMap(base);
   const localMap = toMap(local);
   const remoteMap = toMap(remote);
@@ -191,6 +195,30 @@ export function resolveConflict(mergedLedger, conflict, resolution) {
   const nextCollection = resolved ? [...withoutOld, resolved] : withoutOld;
 
   return { ...mergedLedger, [collectionKey]: nextCollection };
+}
+
+/**
+ * Where both sides changed an entry, give both the combined receipt list, so
+ * only a difference in something else can clash. Where one side deleted the
+ * entry and the other only gained receipts, the deletion stands.
+ */
+function alignReceipts(base, local, remote) {
+  const b = toMap(base);
+  const l = toMap(local);
+  const r = toMap(remote);
+  const has = (t) => Boolean(t && 'receipts' in t);
+  const rest = ({ receipts, ...t }) => t; // eslint-disable-line no-unused-vars
+  const fix = (mine, theirs) => (t) => {
+    const was = b.get(t.id);
+    const other = theirs.get(t.id);
+    if (!has(t) && !has(other)) return t;
+    if (!other) return was && !deepEqual(was, t) && deepEqual(rest(was), rest(t)) ? was : t;
+    if (deepEqual(t.receipts, other.receipts) || deepEqual(was, t) || deepEqual(was, other)) return t;
+    // only the receipts changed on this side: the rest is the other side's
+    const only = was && deepEqual(rest(was), rest(t));
+    return { ...(only ? other : t), receipts: mergeReceipts(t.receipts, other.receipts) };
+  };
+  return { local: local.map(fix(l, r)), remote: remote.map(fix(r, l)) };
 }
 
 function toMap(items) {

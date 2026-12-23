@@ -107,6 +107,45 @@ export const googleDrive = {
     return { id: f.id, version: String(f.version) };
   },
 
+  /**
+   * v0.15.31: a receipt (photo or PDF) as an ordinary file → { id }.
+   * Google allows 5 MB in one request; bigger ones use its two-step upload.
+   */
+  async createBlobFile(token, folderId, name, blob, type) {
+    const meta = JSON.stringify({ name, parents: [folderId], mimeType: type });
+    let resp;
+    if (blob.size <= 5 * 1024 * 1024 - 2048) {
+      const boundary = `finance-${Math.random().toString(36).slice(2)}`;
+      resp = await call(token, `${UPLOAD}/files?uploadType=multipart&fields=id`, {
+        method: 'POST',
+        headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+        body: new Blob([
+          `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${boundary}\r\nContent-Type: ${type}\r\n\r\n`,
+          blob, `\r\n--${boundary}--`]),
+      });
+    } else {
+      const start = await call(token, `${UPLOAD}/files?uploadType=resumable&fields=id`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': type },
+        body: meta,
+      });
+      if (!start.ok) throw await failed(start, 'receipt upload');
+      const where = start.headers.get('Location');
+      if (!where) throw new Error('Drive receipt upload failed (no upload address)');
+      resp = await call(token, where, { method: 'PUT', headers: { 'Content-Type': type }, body: blob });
+    }
+    if (!resp.ok) throw await failed(resp, 'receipt upload');
+    return { id: (await resp.json()).id };
+  },
+
+  /** v0.15.31: a receipt's contents, or null if the file has gone. */
+  async downloadBlob(token, id) {
+    const resp = await call(token, `${API}/files/${id}?alt=media`);
+    if (resp.status === 404) return null;
+    if (!resp.ok) throw await failed(resp, 'receipt download');
+    return resp.blob();
+  },
+
   async updateFile(token, id, text) {
     const resp = await call(token, `${UPLOAD}/files/${id}?uploadType=media&fields=id,version`, {
       method: 'PATCH',

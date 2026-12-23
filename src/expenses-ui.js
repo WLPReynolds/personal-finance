@@ -1,7 +1,8 @@
 /**
  * v0.15.8: expense claims — the screens (design: claude/expense-claims-design.md).
  * Logic: lib/expenses.js (fields, list, share text, clean-up) and
- * lib/photos.js (receipt photos, this device only).
+ * lib/photos.js (this device's receipts); lib/receipts.js + receipts-sync.js (their
+ * copies in Drive, v0.15.31).
  *
  *  - entryFields(): the "Business expense" part of the entry dialog
  *  - open(): the claim list (To claim / Submitted / Paid), with
@@ -16,6 +17,7 @@ import {
   claimsOn, isExpense, canBeExpense, setExpense, setClaimStatus, nextStatus, previousStatus, claimSections,
   recentCandidates, shareSummary, sharePayload, receiptFileName, cleanupMessage, sizeText, unpaidSummary, STATUS_LABELS, RECENT_DAYS,
 } from './lib/expenses.js';
+import { receiptsFor, removeRefs } from './lib/receipts.js';
 import { fitWithin, JPEG_QUALITY, isPdf, pdfProblem, PDF_TYPE } from './lib/photos.js';
 
 // v0.15.9: line icons in the ticket tracker's style — 24×24, the text colour, 2px rounded strokes.
@@ -23,6 +25,7 @@ import { fitWithin, JPEG_QUALITY, isPdf, pdfProblem, PDF_TYPE } from './lib/phot
 const ICON_PATHS = {
   receipt: '<path d="M6 2h12a1 1 0 0 1 1 1v18l-2.5-1.5L14 21l-2.5-1.5L9 21l-2.5-1.5L4 21V3a1 1 0 0 1 1-1z"/><line x1="8" y1="7" x2="16" y2="7"/><line x1="8" y1="11" x2="16" y2="11"/><line x1="8" y1="15" x2="12" y2="15"/>',
   paperclip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+  cloud: '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9z"/>',
   file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/>',
 };
 /** An inline line icon (decorative: the element it sits in carries the words). */
@@ -36,11 +39,14 @@ export function lineIcon(h, name, size = 16, cls = '') {
  * ctx: { h, $, toast, openDialog, confirmBox, alertBox, isOpen, photos (lib/photos.js library),
  *        ledger(), accountById(id), commit(next, message) → Promise, openTxDialog(opts),
  *        formatPence(p), parseAmount(text), penceToInput(p), shortDate(iso), longDate(iso), today(),
- *        swatch(account), downloadBlob(blob, name) }
+ *        swatch(account), downloadBlob(blob, name),
+ *        v0.15.31: receiptKey() → this person's key or null, syncOn(), receiptStatus() → { error },
+ *        receiptsChanged() (upload soon), fetcher() → (tx, id) → Promise<Blob>. fetcher() must be
+ *        called straight from a tap: it may open Google's window }
  */
 export function createExpensesUI(ctx) {
   const { h, $, toast, openDialog, confirmBox, alertBox } = ctx;
-  const view = { accountId: null, mode: 'list', select: false, picked: new Set(), paidOpen: false, counts: new Map() };
+  const view = { accountId: null, mode: 'list', select: false, picked: new Set(), paidOpen: false, counts: new Map(), local: new Set() };
 
   const tickedAccounts = () => ctx.ledger().accounts.filter(claimsOn);
   const anyTicked = () => tickedAccounts().length > 0;
@@ -74,8 +80,13 @@ export function createExpensesUI(ctx) {
   }
 
   async function refreshCounts() {
-    try { view.counts = await ctx.photos.counts(); } catch { view.counts = new Map(); }
+    let metas = [];
+    try { metas = await ctx.photos.list(); } catch { /* show what the entries say */ }
+    view.local = new Set(metas.map((m) => m.id));
+    view.counts = new Map(ctx.ledger().transactions.filter(isExpense).map((t) => [t.id, receiptsFor(t, metas).length]));
   }
+  /** v0.15.31: where receipts are kept, for this device as it's set up now. */
+  const whereKept = () => (ctx.syncOn() ? 'kept in your Google Drive' : 'kept on this device only');
 
   // ---------------------------------------------------------------- the entry dialog part
   /**
@@ -95,7 +106,8 @@ export function createExpensesUI(ctx) {
     const picker = h('input', { type: 'file', accept: 'image/*,application/pdf,.pdf', multiple: true, hidden: true });
     const pending = []; // { blob, url, pdf, name }
     const removed = new Set(); // saved receipt ids to delete on save
-    let saved = []; // metas of this entry's saved receipts
+    let saved = []; // this entry's saved receipts, here or in Drive (receiptsFor)
+    const fetching = new Set(); // ids being fetched from Drive
     // v0.15.9: this dialog's own preview links, released only when it closes
     // (v0.15.8 released them on every redraw, which broke the photo previews)
     const mine = new Set();
@@ -111,14 +123,20 @@ export function createExpensesUI(ctx) {
 
     function drawThumbs() {
       // a tile opens the receipt (a new tab / the phone's viewer); its ✕ takes it off
-      const tile = ({ url, pdf, name, label, onRemove }) => {
-        const link = h('a', { class: `exp-thumb-open ${pdf ? 'exp-thumb-pdf' : ''}`, href: url || '#', target: '_blank', rel: 'noopener', title: name || label, 'aria-label': `Open ${name || label}` },
+      const tile = ({ url, pdf, name, label, onRemove, onFetch = null, busy = false }) => {
+        // v0.15.31: in Drive but not on this device yet. A tap fetches it
+        const link = onFetch ? h('button', { type: 'button', class: 'exp-thumb-open exp-thumb-pdf exp-thumb-cloud', disabled: busy, title: `Get ${name || label} from Google Drive`, 'aria-label': `Get ${name || label} from Google Drive`, onclick: onFetch },
+          lineIcon(h, 'cloud', 26), h('span', { class: 'exp-thumb-name' }, busy ? 'Getting…' : name || 'Tap to get')) : h('a', { class: `exp-thumb-open ${pdf ? 'exp-thumb-pdf' : ''}`, href: url || '#', target: '_blank', rel: 'noopener', title: name || label, 'aria-label': `Open ${name || label}` },
           pdf ? [lineIcon(h, 'file', 26), h('span', { class: 'exp-thumb-name' }, name || 'PDF')] : h('img', { src: url || '', alt: '' }));
         return h('span', { class: 'exp-thumb' }, link,
           h('button', { type: 'button', class: 'exp-thumb-x', 'aria-label': `Remove ${name || label}`, onclick: onRemove }, '✕'));
       };
       const items = [];
       saved.filter((m) => !removed.has(m.id)).forEach((m, i) => {
+        if (!m.local) {
+          items.push(tile({ pdf: isPdf(m), name: m.name, label: `receipt ${i + 1}`, busy: fetching.has(m.id), onFetch: () => fetchOne(m), onRemove: () => { removed.add(m.id); drawThumbs(); } }));
+          return;
+        }
         const t = tile({ url: savedUrl.get(m.id) ?? '', pdf: isPdf(m), name: m.name, label: `receipt ${i + 1}`, onRemove: () => { removed.add(m.id); drawThumbs(); } });
         if (!savedUrl.has(m.id)) {
           ctx.photos.get(m.id).then((b) => {
@@ -134,6 +152,19 @@ export function createExpensesUI(ctx) {
       pending.forEach((p, i) => items.push(tile({ url: p.url, pdf: p.pdf, name: p.name, label: `new receipt ${i + 1}`, onRemove: () => { pending.splice(i, 1); drawThumbs(); } })));
       thumbs.replaceChildren(...items,
         h('button', { type: 'button', class: 'btn-secondary btn-small exp-add-photo', onclick: () => picker.click() }, items.length ? '+ Receipt' : '+ Add receipt'));
+    }
+    function fetchOne(m) {
+      const get = ctx.fetcher(); // first, straight from the tap: it may need Google's window
+      fetching.add(m.id);
+      drawThumbs();
+      get(existing, m.id).then((blob) => {
+        m.local = true;
+        view.local.add(m.id);
+        const u = urlFor(blob);
+        savedUrl.set(m.id, u);
+        // usually still counts as the tap, so it opens; if not, the tile is ready to tap
+        if (el.isConnected && ctx.isOpen('txDialog')) window.open(u, '_blank');
+      }).catch((err) => toast(err.message, 'error')).finally(() => { fetching.delete(m.id); drawThumbs(); });
     }
     picker.addEventListener('change', async () => {
       const files = [...picker.files];
@@ -165,7 +196,7 @@ export function createExpensesUI(ctx) {
     const inner = h('div', { class: 'exp-inner' },
       h('label', { class: 'field' }, h('span', {}, 'Details'), details),
       h('label', { class: 'field' }, h('span', {}, 'Claim amount (£)'), amount, amountHint),
-      h('div', { class: 'field' }, h('span', {}, 'Receipts — photos or PDFs, optional, kept on this device only'), thumbs, picker),
+      h('div', { class: 'field' }, h('span', {}, `Receipts — photos or PDFs, optional, ${whereKept()}`), thumbs, picker),
       statusLine || shareBtn ? h('div', { class: 'exp-foot' }, statusLine, shareBtn) : null);
     const el = h('fieldset', { class: 'exp-fields', hidden: true },
       h('label', { class: 'check' }, box, h('span', {}, 'Business expense')),
@@ -175,7 +206,14 @@ export function createExpensesUI(ctx) {
     syncBox();
     syncAmountHint();
 
-    if (existing) ctx.photos.forEntry(existing.id).then((m) => { saved = m; drawThumbs(); }).catch(() => drawThumbs());
+    if (existing) {
+      const fresh = () => ctx.ledger().transactions.find((t) => t.id === existing.id) ?? existing;
+      ctx.photos.forEntry(existing.id).catch(() => []).then((m) => {
+        for (const x of m) view.local.add(x.id);
+        saved = receiptsFor(fresh(), m, ctx.receiptKey());
+        drawThumbs();
+      });
+    }
     else drawThumbs();
 
     let kindNow = 'debit';
@@ -196,7 +234,7 @@ export function createExpensesUI(ctx) {
         const photosLeft = saved.filter((m) => !removed.has(m.id)).length + pending.length;
         if (!box.checked) {
           if (!had) return { ledger };
-          if (photosLeft && !(await confirmBox(`Its ${plural(photosLeft, 'receipt')} on this device will be deleted too.`, { title: 'Stop treating this as a business expense?', okLabel: 'Stop and delete', danger: true }))) return { cancelled: true };
+          if (photosLeft && !(await confirmBox(`Its ${plural(photosLeft, 'receipt')} will be deleted too${saved.some((m) => m.inDrive && !removed.has(m.id)) ? ', from your Google Drive as well' : ''}.`, { title: 'Stop treating this as a business expense?', okLabel: 'Stop and delete', danger: true }))) return { cancelled: true };
           return { ledger: setExpense(ledger, txId, null), unmark: true };
         }
         const raw = amount.value.trim();
@@ -207,7 +245,8 @@ export function createExpensesUI(ctx) {
           if (claim === null) return { error: 'Claim amount should look like 12.34, or be blank for the whole amount' };
         }
         try {
-          return { ledger: setExpense(ledger, txId, { amount: claim, details: details.value }) };
+          const l = setExpense(ledger, txId, { amount: claim, details: details.value });
+          return { ledger: removed.size ? removeRefs(l, [txId], removed) : l };
         } catch (err) {
           return { error: err.message };
         }
@@ -218,6 +257,7 @@ export function createExpensesUI(ctx) {
           if (unmark) { await ctx.photos.removeForEntry(txId); return; }
           if (removed.size) await ctx.photos.remove([...removed]);
           for (const p of pending) await ctx.photos.add(txId, p.blob, undefined, p.pdf ? p.name : null);
+          if (pending.length) ctx.receiptsChanged();
           if (pending.length || removed.size) { await refreshCounts(); if (ctx.isOpen('claimsDialog')) render(); }
         } catch (err) {
           toast(`Entry saved, but the receipt${pending.length === 1 ? '' : 's'} couldn’t be stored: ${err.message}`, 'error');
@@ -240,18 +280,23 @@ export function createExpensesUI(ctx) {
     // Copy the summary now, while the tap still counts — reading the receipts below takes a moment.
     // Only used if there turn out to be receipts (they're shared without the text; see sharePayload).
     const copying = (async () => { try { await navigator.clipboard.writeText(text); return true; } catch { return false; } })();
+    // v0.15.31: any that are only in Drive are fetched first. Also started in the tap, for Google's window
+    const away = fresh.some((t) => receiptsFor(t, []).some((r) => !view.local.has(r.id)));
+    const get = away ? ctx.fetcher() : null;
+    if (away) toast('Getting the receipts from Google Drive…');
     const files = [];
     try {
       for (const t of fresh) {
-        const metas = await ctx.photos.forEntry(t.id);
+        const metas = receiptsFor(t, await ctx.photos.forEntry(t.id));
         for (let i = 0; i < metas.length; i++) {
-          const blob = await ctx.photos.get(metas[i].id);
+          const blob = metas[i].local || !get ? await ctx.photos.get(metas[i].id) : await get(t, metas[i].id);
+          if (blob) view.local.add(metas[i].id);
           const pdf = isPdf(metas[i]) || isPdf(blob);
           if (blob) files.push(new File([blob], receiptFileName(t, i + 1, metas.length, pdf ? 'pdf' : 'jpg'), { type: pdf ? PDF_TYPE : blob.type || 'image/jpeg' }));
         }
       }
     } catch (err) {
-      toast(`Couldn’t read the receipts: ${err.message}`, 'error');
+      toast(`Couldn’t get the receipts: ${err.message}`, 'error');
       return;
     }
     const { data, copyText } = sharePayload(files, text, title);
@@ -266,6 +311,8 @@ export function createExpensesUI(ctx) {
       if (!files.length && navigator.share) { await navigator.share(data); return; }
     } catch (err) {
       if (err?.name === 'AbortError') return; // closed the share sheet
+      // fetching took too long for the browser to still count the tap: they're here now
+      if (away && err?.name === 'NotAllowedError') { toast('The receipts are ready — tap Share again'); return; }
       // fall through to downloading
     }
     // No Share sheet for files here (some desktop browsers): download the receipts; the text is already copied
@@ -379,7 +426,7 @@ export function createExpensesUI(ctx) {
         }, view.select ? 'Done selecting' : 'Select to share') : null),
       total ? null : h('p', { class: 'muted small' }, 'No claims yet. Tick “Business expense” on an entry, or add several from recent entries.'),
       sections.map(section),
-      h('p', { class: 'muted small' }, 'Tick to move a claim on, untick to move it back. Tap a claim to change its details or receipts. Receipts stay on this device.'),
+      h('p', { class: 'muted small' }, 'Tick to move a claim on, untick to move it back. Tap a claim to change its details or receipts. ' + `Receipts are ${whereKept()}.`),
       shareBar));
   }
 
@@ -429,19 +476,29 @@ export function createExpensesUI(ctx) {
   // ---------------------------------------------------------------- ⚙
   function settingsSection() {
     if (!anyTicked()) return null;
-    const usage = h('p', { class: 'muted small' }, 'Receipts on this device: …');
+    const usage = h('p', { class: 'muted small', id: 'receiptUsage' }, 'Receipts on this device: …');
+    const driveLine = h('p', { class: 'muted small', id: 'receiptDriveLine', hidden: true });
     ctx.photos.list().then((m) => {
       const bytes = m.reduce((s, x) => s + (x.size ?? 0), 0);
+      if (ctx.syncOn()) {
+        const all = ctx.ledger().transactions.filter(isExpense).flatMap((t) => receiptsFor(t, m, ctx.receiptKey()));
+        const up = all.filter((r) => r.inDrive).length;
+        const waiting = all.filter((r) => r.local && !r.inDrive).length;
+        const { error } = ctx.receiptStatus();
+        driveLine.textContent = [`In your Google Drive (Finance/Receipts): ${up}.`, waiting ? `Waiting to upload: ${waiting}, on the next sync.` : null, error && waiting ? `Last try: ${error}` : null].filter(Boolean).join(' ');
+        driveLine.classList.toggle('warn', Boolean(error && waiting));
+        driveLine.hidden = !(up || waiting);
+      }
       usage.textContent = m.length ? `Receipts on this device: ${m.length} (${sizeText(bytes)}).` : 'No receipts on this device.';
     }).catch(() => { usage.textContent = 'Receipts on this device: couldn’t check.'; });
     const n = claimSections(ctx.ledger())[0].count;
     return h('section', { class: 'settings-section' },
       h('h3', {}, 'Expense claims'),
-      h('p', { class: 'muted small' }, `${n ? `${plural(n, 'claim')} to claim. ` : ''}On ${tickedAccounts().map((a) => a.name).join(', ')}. Receipts (photos and PDFs) are kept on this device only — never on Drive — until you delete them.`),
+      h('p', { class: 'muted small' }, `${n ? `${plural(n, 'claim')} to claim. ` : ''}On ${tickedAccounts().map((a) => a.name).join(', ')}. ${ctx.syncOn() ? 'Receipts (photos and PDFs) are kept in your Google Drive, so your other devices can open them. Each device fetches one when you open it.' : 'Receipts (photos and PDFs) are kept on this device only. Turn on Drive sync to keep them in your Google Drive and open them on your other devices.'}`),
       h('div', { class: 'btn-row' },
         h('button', { type: 'button', class: 'btn-secondary', onclick: () => open() }, 'Claim list'),
         h('button', { type: 'button', class: 'btn-secondary', onclick: cleanUp }, 'Delete receipts of paid claims')),
-      usage);
+      usage, driveLine);
   }
 
   async function cleanUp() {
@@ -451,6 +508,8 @@ export function createExpensesUI(ctx) {
     if (plan.kind !== 'some') { await alertBox(msg, { title: 'Receipts' }); return; }
     if (!(await confirmBox(msg, { title: 'Delete receipts', okLabel: 'Delete', danger: true }))) return;
     try {
+      const next = removeRefs(ctx.ledger(), plan.entryIds, plan.photoIds);
+      if (next !== ctx.ledger()) await ctx.commit(next);
       await ctx.photos.remove(plan.photoIds);
       toast(`Deleted ${plural(plan.count, 'receipt')}`);
     } catch (err) {

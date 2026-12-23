@@ -13,11 +13,13 @@
  *
  * Both fields are ordinary record fields, so they merge, sync and survive
  * older app versions like any other (compat-tests). Receipts (photos, PDFs) are NOT
- * here — they stay on the device (lib/photos.js) and never reach a synced file.
+ * here: the entry only refers to them, next to `expense` (lib/receipts.js).
  *
  * Unticking an account hides its claims; nothing is deleted, and they come
  * back if it's ticked again. Pure functions: no DOM, testable in Node.
  */
+
+import { liveRefs, removeRefs, receiptsFor } from './receipts.js';
 
 export const STATUSES = ['toClaim', 'submitted', 'paid'];
 export const STATUS_LABELS = { toClaim: 'To claim', submitted: 'Submitted', paid: 'Paid' };
@@ -75,8 +77,12 @@ export function setExpense(ledger, txId, fields) {
   if (!tx) throw new Error('Entry not found');
   if (fields === null) {
     if (!isExpense(tx)) return ledger;
-    const { expense, ...rest } = tx; // eslint-disable-line no-unused-vars
-    return touch({ ...ledger, transactions: ledger.transactions.map((t) => (t.id === txId ? rest : t)) });
+    const l = removeRefs(ledger, [txId]); // v0.15.31: its receipts come off too
+    return touch({ ...l, transactions: l.transactions.map((t) => {
+      if (t.id !== txId) return t;
+      const { expense, ...rest } = t; // eslint-disable-line no-unused-vars
+      return rest;
+    }) });
   }
   const account = ledger.accounts.find((a) => a.id === tx.accountId);
   if (!claimsOn(account) && !isExpense(tx)) throw new Error('This account isn’t set up for expense claims');
@@ -194,21 +200,26 @@ export const receiptFileName = photoFileName;
 
 /**
  * ⚙ "Delete receipts of paid claims": what it would do, given this device's
- * receipt list ([{ id, entryId, size }] — photos and PDFs alike). Paid claims only — even on an account
- * that's since been unticked — and nothing else.
- * @returns {{ kind: 'nonePaid'|'nothing'|'some', photoIds: string[], count: number, bytes: number, claims: number }}
+ * receipt list ([{ id, entryId, size }] — photos and PDFs alike) and, since
+ * v0.15.31, the ones in Drive that this device hasn't fetched. Paid claims
+ * only — even on an account that's since been unticked — and nothing else.
+ * @returns {{ kind: 'nonePaid'|'nothing'|'some', photoIds: string[], entryIds: string[], count: number, bytes: number, claims: number, inDrive: boolean }}
  */
 export function cleanupPlan(ledger, photos) {
-  const paid = new Set(ledger.transactions.filter((t) => isExpense(t) && t.expense.status === 'paid').map((t) => t.id));
-  if (!paid.size) return { kind: 'nonePaid', photoIds: [], count: 0, bytes: 0, claims: 0 };
-  const doomed = photos.filter((p) => paid.has(p.entryId));
-  if (!doomed.length) return { kind: 'nothing', photoIds: [], count: 0, bytes: 0, claims: paid.size };
+  const none = { photoIds: [], entryIds: [], count: 0, bytes: 0, claims: 0, inDrive: false };
+  const paid = ledger.transactions.filter((t) => isExpense(t) && t.expense.status === 'paid');
+  if (!paid.length) return { kind: 'nonePaid', ...none };
+  const doomed = paid.map((t) => ({ t, list: receiptsFor(t, photos) })).filter((x) => x.list.length);
+  if (!doomed.length) return { kind: 'nothing', ...none, claims: paid.length };
+  const all = doomed.flatMap((x) => x.list);
   return {
     kind: 'some',
-    photoIds: doomed.map((p) => p.id),
-    count: doomed.length,
-    bytes: doomed.reduce((s, p) => s + (p.size ?? 0), 0),
-    claims: new Set(doomed.map((p) => p.entryId)).size,
+    photoIds: all.map((p) => p.id),
+    entryIds: doomed.map((x) => x.t.id),
+    count: all.length,
+    bytes: all.reduce((s, p) => s + (p.size ?? 0), 0),
+    claims: doomed.length,
+    inDrive: doomed.some((x) => liveRefs(x.t).length > 0),
   };
 }
 
@@ -220,6 +231,6 @@ export function sizeText(bytes) {
 /** The message the clean-up shows (a confirm question for 'some'). */
 export function cleanupMessage(plan) {
   if (plan.kind === 'nonePaid') return 'No claims are marked as paid yet — mark them Paid in the claim list first.';
-  if (plan.kind === 'nothing') return 'Nothing to delete — none of the paid claims has a receipt left on this device.';
-  return `Delete ${plan.count} receipt${plan.count === 1 ? '' : 's'} (${sizeText(plan.bytes)}) of ${plan.claims} paid claim${plan.claims === 1 ? '' : 's'} from this device?\n\nThe claims themselves stay. Copies in your Photos or Files app aren’t touched.`;
+  if (plan.kind === 'nothing') return 'Nothing to delete — none of the paid claims has a receipt left.';
+  return `Delete ${plan.count} receipt${plan.count === 1 ? '' : 's'} (${sizeText(plan.bytes)}) of ${plan.claims} paid claim${plan.claims === 1 ? '' : 's'} from ${plan.inDrive ? 'your Google Drive and all your devices' : 'this device'}?\n\nThe claims themselves stay.${plan.inDrive ? ' The files go to Drive’s bin, where Google keeps them for 30 days.' : ''} Copies in your Photos or Files app aren’t touched.`;
 }
