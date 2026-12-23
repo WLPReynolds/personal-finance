@@ -1090,8 +1090,13 @@ dialog.window .win-bar .arch-ro {
 .exp-cam { display: inline-flex; align-items: center; gap: 2px; color: var(--muted); }
 .exp-cam-n { font-size: 12px; font-variant-numeric: tabular-nums; }
 .exp-thumb-open { display: block; width: 100%; height: 100%; color: var(--text); text-decoration: none; }
-.exp-thumb-pdf { display: grid; place-items: center; align-content: center; gap: 4px; padding: 6px 4px; text-align: center; }
-.exp-thumb-pdf .line-icon { color: var(--muted); }
+.exp-thumb-doc { display: grid; place-items: center; align-content: center; gap: 4px; padding: 6px 4px; text-align: center; }
+.exp-thumb-doc .line-icon { color: var(--muted); }
+/* v0.15.32: sits left of centre, clear of the ✕; the PDF label is the same red in both themes */
+.exp-art { position: relative; display: block; width: 34px; height: 34px; margin-right: 22px; }
+.exp-art > .line-icon { position: absolute; inset: 0; }
+.exp-art-pdf { position: absolute; left: -3px; bottom: 5px; padding: 2px 4px; border-radius: 3px; background: #b42318; color: #fff; font-size: 11px; font-weight: 700; line-height: 1; letter-spacing: 0.3px; }
+.exp-art > .exp-art-cloud { inset: auto -20px 0 auto; color: var(--text); }
 .exp-thumb-cloud { border: 0; background: none; cursor: pointer; font: inherit; }
 .exp-thumb-cloud:disabled { opacity: 0.6; cursor: default; }
 .exp-thumb-name { font-size: 10px; line-height: 1.2; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -25,8 +25,9 @@ import { fitWithin, JPEG_QUALITY, isPdf, pdfProblem, PDF_TYPE } from './lib/phot
 const ICON_PATHS = {
   receipt: '<path d="M6 2h12a1 1 0 0 1 1 1v18l-2.5-1.5L14 21l-2.5-1.5L9 21l-2.5-1.5L4 21V3a1 1 0 0 1 1-1z"/><line x1="8" y1="7" x2="16" y2="7"/><line x1="8" y1="11" x2="16" y2="11"/><line x1="8" y1="15" x2="12" y2="15"/>',
   paperclip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>',
+  page: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>',
   cloud: '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9z"/>',
-  file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/>',
 };
 /** An inline line icon (decorative: the element it sits in carries the words). */
 export function lineIcon(h, name, size = 16, cls = '') {
@@ -123,11 +124,15 @@ export function createExpensesUI(ctx) {
 
     function drawThumbs() {
       // a tile opens the receipt (a new tab / the phone's viewer); its ✕ takes it off
+      // v0.15.32: a page with a red PDF label, or a picture outline; a small cloud = still only in Drive
+      const art = (pdf, away = false) => h('span', { class: 'exp-art', 'aria-hidden': 'true' },
+        lineIcon(h, pdf ? 'page' : 'image', 34), pdf ? h('span', { class: 'exp-art-pdf' }, 'PDF') : null,
+        away ? lineIcon(h, 'cloud', 17, 'exp-art-cloud') : null);
       const tile = ({ url, pdf, name, label, onRemove, onFetch = null, busy = false }) => {
         // v0.15.31: in Drive but not on this device yet. A tap fetches it
-        const link = onFetch ? h('button', { type: 'button', class: 'exp-thumb-open exp-thumb-pdf exp-thumb-cloud', disabled: busy, title: `Get ${name || label} from Google Drive`, 'aria-label': `Get ${name || label} from Google Drive`, onclick: onFetch },
-          lineIcon(h, 'cloud', 26), h('span', { class: 'exp-thumb-name' }, busy ? 'Getting…' : name || 'Tap to get')) : h('a', { class: `exp-thumb-open ${pdf ? 'exp-thumb-pdf' : ''}`, href: url || '#', target: '_blank', rel: 'noopener', title: name || label, 'aria-label': `Open ${name || label}` },
-          pdf ? [lineIcon(h, 'file', 26), h('span', { class: 'exp-thumb-name' }, name || 'PDF')] : h('img', { src: url || '', alt: '' }));
+        const link = onFetch ? h('button', { type: 'button', class: `exp-thumb-open exp-thumb-doc exp-thumb-cloud ${pdf ? 'exp-thumb-pdf' : ''}`, disabled: busy, title: `Get ${name || label} from Google Drive`, 'aria-label': `Get ${name || label} from Google Drive`, onclick: onFetch },
+          art(pdf, true), h('span', { class: 'exp-thumb-name' }, busy ? 'Getting…' : name || 'Tap to get')) : h('a', { class: `exp-thumb-open ${pdf ? 'exp-thumb-doc exp-thumb-pdf' : ''}`, href: url || '#', target: '_blank', rel: 'noopener', title: name || label, 'aria-label': `Open ${name || label}` },
+          pdf ? [art(true), h('span', { class: 'exp-thumb-name' }, name || 'PDF')] : h('img', { src: url || '', alt: '' }));
         return h('span', { class: 'exp-thumb' }, link,
           h('button', { type: 'button', class: 'exp-thumb-x', 'aria-label': `Remove ${name || label}`, onclick: onRemove }, '✕'));
       };
