@@ -54,7 +54,7 @@ _MSGBOX_JS = """
     const btns = [...body.querySelectorAll('.msg-actions button')];
     const confirmLike = btns.length > 1;
     const action = await window.__ftMsgBox(title.endsWith('?') ? title + '\\n\\n' + text : text, confirmLike ? 'confirm' : 'alert');
-    (action === 'dismiss' && confirmLike ? btns[0] : btns[btns.length - 1]).click();
+    (action === 'dismiss' && confirmLike ? btns[0] : body.querySelector('.msg-ok') ?? btns[btns.length - 1]).click(); // .msg-ok: v0.15.33's warning has a third button
   }).observe(document, { subtree: true, attributes: true, attributeFilter: ['open'] });
 })();
 """

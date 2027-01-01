@@ -37,6 +37,7 @@ import {
   accountRunning, balanceAsOf, counterpartOf, setEnvelopeSplits, addEnvelopeMove, updateEnvelopeMove, displayOpening,
 } from './lib/ops.js';
 import { isLoan, showsOwed, balanceLevel, balanceProblems, newLimitProblems, LEVELS } from './lib/limits.js';
+import { coverPlans, coverSources, suggestSource, stillDips, applyCover, changesSadBank } from './lib/cover.js';
 import {
   UNALLOCATED, envelopeConfig, envelopeList, envelopeName, newEnvelope, envelopesInUse, splitEvenly,
   envelopeBalances, envelopeHistory, allocationOf, unallocatedEntries, isEnvelopeMove,
@@ -77,7 +78,7 @@ import { iosInstallState, hintBannerDue } from './lib/install-hint.js';
 import { monthDays, sparklineSvg } from './lib/sparkline.js';
 import { nextPayday, daysUntil, leftUntilPayday, spentThisMonth, spendComparison, comingUp, allWarnings } from './lib/month-card.js';
 
-export const APP_VERSION = '0.15.32';
+export const APP_VERSION = '0.15.33';
 
 const state = {
   // v0.14: `ledger` is what every screen draws from. With the joint account
@@ -225,26 +226,29 @@ function toast(message, kind = 'ok') {
  * Shown one at a time, in the top layer like every other dialog, so it sits
  * over whatever sheet is open.
  * @param {string} message  blank lines split paragraphs
- * @param {{title?: string, okLabel?: string, cancelLabel?: string|null, danger?: boolean}} [o]
- * @returns {Promise<boolean>}
+ * @param {{title?: string, okLabel?: string, cancelLabel?: string|null, danger?: boolean, extra?: {el: Node, button: HTMLButtonElement, value: () => any}|null}} [o]
+ *   extra (v0.15.33): a small form under the message with its own button; that button resolves to value() (null = stay open)
+ * @returns {Promise<boolean|any>}
  */
 let msgQueue = Promise.resolve();
-function messageBox(message, { title = '', okLabel = 'OK', cancelLabel = 'Cancel', danger = false } = {}) {
+function messageBox(message, { title = '', okLabel = 'OK', cancelLabel = 'Cancel', danger = false, extra = null } = {}) {
   const show = () => new Promise((resolve) => {
     const dlg = $('msgDialog');
     let settled = false;
     // Resolved inside the click itself (not the later 'close' event) so anything
     // that needs a fresh tap — Google sign-in — still has one.
     const done = (v) => { if (!settled) { settled = true; resolve(v); } };
-    const ok = h('button', { type: 'button', class: danger ? 'btn-primary msg-danger' : 'btn-primary', onclick: () => { done(true); dlg.close(); } }, okLabel);
+    const ok = h('button', { type: 'button', class: `${danger ? 'btn-primary msg-danger' : extra ? 'btn-secondary' : 'btn-primary'} msg-ok`, onclick: () => { done(true); dlg.close(); } }, okLabel);
     const cancel = cancelLabel ? h('button', { type: 'button', class: 'btn-secondary', onclick: () => { done(false); dlg.close(); } }, cancelLabel) : null;
+    extra?.button.addEventListener('click', () => { const v = extra.value(); if (v !== null) { done(v); dlg.close(); } });
     dlg.addEventListener('close', () => done(!cancelLabel), { once: true }); // Escape / tap outside: false for a question, true for a plain notice
     dlg.replaceChildren(h('div', { class: 'sheet-body msg-body', role: 'alertdialog', 'aria-labelledby': 'msgTitle', 'aria-describedby': 'msgText' },
       title ? h('h2', { id: 'msgTitle', class: 'msg-title' }, title) : null,
       h('div', { id: 'msgText', class: 'msg-text' }, message.split(/\n{2,}/).map((para) => h('p', {}, para))),
-      h('div', { class: 'msg-actions' }, cancel, ok)));
+      extra?.el,
+      h('div', { class: 'msg-actions' }, cancel, ok, extra?.button)));
     openDialog(dlg);
-    (danger && cancel ? cancel : ok).focus(); // a destructive question starts on the safe button
+    (danger && cancel ? cancel : extra && !extra.button.disabled ? extra.button : ok).focus(); // a destructive question starts on the safe button
   });
   const p = msgQueue.then(show);
   msgQueue = p.catch(() => {});
@@ -335,16 +339,18 @@ function ledgerMoved(base) {
 /**
  * Before saving `next`: if it takes an account past a line (from today up to
  * the furthest date the screen shows), ask first. A warning, never a block.
- * @returns {Promise<boolean>} true = go ahead
+ * v0.15.33: the warning can also cover the dip from savings (lib/cover.js), so
+ * the ledger to save may have a Sad Bank transfer added to it or increased.
+ * @returns {Promise<{ ledger: object, note: string }|null>} what to save, and words for the toast; null = don't save
  */
-async function limitsOK(next) {
+async function limitsOK(next, { offerCover = true } = {}) {
   const base = ledgerSnapshot();
   try {
     const to = projectionEnd();
     const before = withProjections(state.ledger, to, state.holidays, sources());
     const after = withProjections(next, to, state.holidays, sources());
     const problems = newLimitProblems(before, after, todayIso(), to);
-    if (!problems.length) return true;
+    if (!problems.length) return { ledger: next, note: '' };
     // v0.14.1: accounts this change touches directly first; others (e.g. the current account paying a card) as knock-on
     const direct = changedAccountIds(state.ledger, next);
     const own = problems.filter((p) => direct.has(p.account.id));
@@ -352,12 +358,85 @@ async function limitsOK(next) {
     const parts = [];
     if (own.length) parts.push(own.map((p) => `⚠ ${limitLine(p)}`).join('\n'));
     if (knock.length) parts.push(`${own.length ? 'Knock-on: ' : ''}${knock.length === 1 ? 'this also affects another account' : 'this also affects other accounts'}:\n${knock.map((p) => `⚠ ${limitLine(p, true)}`).join('\n')}`);
-    const go = await confirmBox(`${parts.join('\n\n')}\n\n(Checked to ${longDate(to)} — as far ahead as the screen shows.)`, { title: 'Heads up', okLabel: 'Save anyway', cancelLabel: 'Go back' });
-    return go && !ledgerMoved(base);
+    const cover = offerCover && !changesSadBank(state.ledger, next) ? coverForm(next, before, after, problems, to) : null;
+    const go = await confirmBox(`${parts.join('\n\n')}\n\n(Checked to ${longDate(to)} — as far ahead as the screen shows.)`, { title: 'Heads up', okLabel: 'Save anyway', cancelLabel: 'Go back', extra: cover });
+    if (!go || ledgerMoved(base)) return null;
+    return go === true ? { ledger: next, note: '' } : go;
   } catch (err) {
     console.error(err); // a problem working out the warning must never stop a save
-    return true;
+    return { ledger: next, note: '' };
   }
+}
+/**
+ * v0.15.33 "Cover it from savings": the part of the warning that offers the
+ * Sad Bank transfer. null when there's no dip it can help with.
+ */
+function coverForm(next, before, after, problems, to) {
+  let plans;
+  try {
+    plans = coverPlans(next, before, after, problems, { today: todayIso(), excludeIds: jointIds() })
+      .map((plan) => ({ ...plan, sources: coverSources(next, after, plan, { to, excludeIds: jointIds() }) }));
+  } catch (err) {
+    console.error(err); // the plain warning still works without it
+    return null;
+  }
+  if (!plans.some((p) => p.sources.length)) return null;
+  let plan = plans[0];
+  let sourceId = null;
+  const on = (iso) => (iso === todayIso() ? 'today' : `on ${dayText(iso)}`);
+  const amount = h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off', class: 'amount-input', value: penceToInput(plan.amount), oninput: () => sync() });
+  const amountLabel = h('span', {});
+  const what = h('p', { class: 'cover-what', 'aria-live': 'polite' });
+  const list = h('div', { class: 'cover-list', role: 'radiogroup', 'aria-label': 'Take it from' });
+  const laterDip = h('p', { class: 'cover-later small' });
+  const button = h('button', { type: 'button', class: 'btn-primary msg-cover' }, 'Cover it');
+  const separate = plans.length > 1 ? h('input', {
+    type: 'checkbox',
+    onchange: () => { plan = plans[separate.checked ? 1 : 0]; amount.value = penceToInput(plan.amount); sync(); },
+  }) : null;
+
+  function planText(pence) {
+    const ex = plan.existing;
+    if (!ex) return `Moves ${formatPence(pence)} in ${on(plan.date)}, as “For sad bank”.`;
+    const sum = pence === ex.amount ? `Sad Bank (${formatPence(pence)})` : `Sad Bank from ${formatPence(ex.amount)} to ${formatPence(pence)}`;
+    const verb = pence > ex.amount ? 'Increases' : pence < ex.amount ? 'Reduces' : plan.date === ex.date ? 'Keeps' : 'Brings';
+    if (plan.date === ex.date) return `${verb} ${sum}, ${on(plan.date)}.`;
+    const move = `forward from ${dayText(ex.date)} to ${dayText(plan.date)}`;
+    return pence === ex.amount ? `${verb} ${sum} ${move}.` : `${verb} ${sum}, and brings it ${move}.`;
+  }
+  function sync() {
+    const pence = parseAmount(amount.value);
+    const able = pence ? plan.sources.filter((s) => s.spare >= pence) : [];
+    if (!able.some((s) => s.account.id === sourceId)) sourceId = pence ? suggestSource(next, plan, plan.sources, pence) : null;
+    amountLabel.textContent = plan.existing ? 'Total to move (£)' : 'Amount to move (£)';
+    what.textContent = pence ? planText(pence) : 'Enter an amount like 12.34';
+    list.replaceChildren(...(able.length ? able.map((s) => h('label', { class: 'cover-row' },
+      h('input', { type: 'radio', name: 'coverFrom', checked: s.account.id === sourceId, onchange: () => { sourceId = s.account.id; } }),
+      swatch(s.account),
+      h('span', { class: 'cover-name' }, s.account.name),
+      h('span', { class: 'muted small' }, `leaves ${formatPence(s.balance - pence)}`)))
+      : pence ? [h('p', { class: 'muted small' }, 'No account can spare that much without going short itself.')] : []));
+    const dip = pence ? stillDips(after, plan, pence, { today: todayIso(), to }) : null;
+    laterDip.textContent = dip ? `⚠ ${plan.account.name} would still be below £0 ${on(dip.date)}: ${formatPence(dip.balance)}.` : '';
+    laterDip.hidden = !dip;
+    button.disabled = !able.length;
+  }
+  sync();
+  return {
+    button,
+    el: h('section', { class: 'cover', 'aria-labelledby': 'coverTitle' },
+      h('h3', { id: 'coverTitle' }, 'Cover it from savings'),
+      what,
+      h('label', { class: 'field field-row' }, amountLabel, amount),
+      list,
+      separate ? h('label', { class: 'check small' }, separate, h('span', {}, `Add a separate transfer ${on(plans[1].date)} instead`)) : null,
+      laterDip),
+    value: () => {
+      const pence = parseAmount(amount.value);
+      const ledger = attempt(() => applyCover(next, plan, { sourceId, amount: pence }));
+      return ledger && { ledger, note: plan.existing ? ` · Sad Bank now ${formatPence(pence)}, ${dayText(plan.date)}` : ` · ${formatPence(pence)} for sad bank, ${dayText(plan.date)}` };
+    },
+  };
 }
 /** Accounts a change touches itself: their entries, recurring items or settings changed. */
 function changedAccountIds(before, after) {
@@ -2253,11 +2332,12 @@ function openTxDialog(opts) {
         if (unticked.length && !(await confirmBox(`This entry has been reconciled${unticked.length > 1 ? ' (on both accounts)' : ''}.\n\nChanging it will untick it so you can check it again.`, { title: 'Reconciled entry', okLabel: 'Save anyway' }))) return;
       }
       if (ledgerMoved(base)) return; // a sync landed while a message box was open
-      if (!(await limitsOK(next))) return; // v0.14: warn if it takes an account past a line
+      const ok = await limitsOK(next); // v0.14: warn if it takes an account past a line
+      if (!ok) return;
       if (!existing) state.activeAccountId = account.id;
       savedHere = true;
       dlg.close();
-      commit(next, existing ? 'Updated' : 'Added').then(async () => {
+      commit(ok.ledger, `${existing ? 'Updated' : 'Added'}${ok.note}`).then(async () => {
         if (exp && ownId) await exp.afterSave(ownId, { unmark: Boolean(expResult?.unmark) });
         opts.onSaved?.();
       });
@@ -2289,9 +2369,10 @@ function openTxDialog(opts) {
         const fenced = isRingFenced(state.ledger, existing.id);
         if (!(await confirmBox((counterpart ? 'Delete this entry and its linked entry in the other account?' : fenced ? 'Delete this entry and its ring-fence transfer?' : 'Delete this entry?') + recNote, { title: 'Delete entry', okLabel: 'Delete', danger: true }))) return;
         const next = fenced ? removeRingFence(deleteTransaction(state.ledger, existing.id), existing.id) : deleteTransaction(state.ledger, existing.id);
-        if (!(await limitsOK(next))) return;
+        const ok = await limitsOK(next);
+        if (!ok) return;
         dlg.close();
-        commit(next, 'Deleted').then(() => expensesUI.entryDeleted(existing.id)); // v0.15.8: its photos too
+        commit(ok.ledger, `Deleted${ok.note}`).then(() => expensesUI.entryDeleted(existing.id)); // v0.15.8: its photos too
       },
     }, 'Delete') : h('span'),
     h('button', { type: 'submit', class: 'btn-primary' }, existing ? 'Save' : 'Add')));
@@ -2387,9 +2468,10 @@ function openOccurrenceDialog(itemId, period) {
   const apply = async (fn, message) => {
     const next = attempt(fn);
     if (!next) return;
-    if (!(await limitsOK(next))) return;
+    const ok = await limitsOK(next);
+    if (!ok) return;
     close();
-    commit(next, message);
+    commit(ok.ledger, `${message}${ok.note}`);
   };
 
   const confirmBtn = h('button', {
@@ -2562,9 +2644,10 @@ function openTicketDialog(ticketId) {
       }
       const next = attempt(() => confirmTicket(state.ledger, tset, t, { date: date.value, amount: pence, statementMonth }));
       if (!next) return;
-      if (!(await limitsOK(next))) return;
+      const ok = await limitsOK(next);
+      if (!ok) return;
       close();
-      commit(next, 'Ticket confirmed');
+      commit(ok.ledger, `Ticket confirmed${ok.note}`);
     },
   }, 'Confirm');
 
@@ -2602,9 +2685,10 @@ function openReturnDialog(month) {
       if (!date.value) return toast('A valid date is required', 'error');
       const next = attempt(() => confirmReturn(state.ledger, tset, month, { date: date.value, amount: pence, description: p.description }));
       if (!next) return;
-      if (!(await limitsOK(next))) return;
+      const ok = await limitsOK(next);
+      if (!ok) return;
       close();
-      commit(next, 'Confirmed');
+      commit(ok.ledger, `Confirmed${ok.note}`);
     },
   }, 'Confirm');
   const stDate = statementDate(card, month, state.holidays);
@@ -3258,9 +3342,10 @@ function openRecurringEditor(itemId) {
         ? attempt(() => updateRecurring(state.ledger, existing.id, d))
         : attempt(() => addRecurring(state.ledger, d)?.ledger);
       if (!next) return;
-      if (!(await limitsOK(next))) return;
+      const ok = await limitsOK(next);
+      if (!ok) return;
       dlg.close();
-      commit(next, existing ? 'Recurring item updated' : 'Recurring item added');
+      commit(ok.ledger, `${existing ? 'Recurring item updated' : 'Recurring item added'}${ok.note}`);
       if (isOpen('recurringDialog')) renderRecurringManager();
       if (isOpen('settingsDialog')) renderSettings();
     },
@@ -3297,9 +3382,10 @@ function openRecurringEditor(itemId) {
       onclick: async () => {
         if (!(await confirmBox(`Delete “${existing.description}”?\n\nIts projected entries disappear. Entries you’ve already confirmed stay as they are.`, { title: 'Delete recurring item', okLabel: 'Delete', danger: true }))) return;
         const next = deleteRecurring(state.ledger, existing.id);
-        if (!(await limitsOK(next))) return; // e.g. deleting an income item
+        const ok = await limitsOK(next); // e.g. deleting an income item
+        if (!ok) return;
         dlg.close();
-        commit(next, 'Recurring item deleted');
+        commit(ok.ledger, `Recurring item deleted${ok.note}`);
         if (isOpen('recurringDialog')) renderRecurringManager();
         if (isOpen('settingsDialog')) renderSettings();
       },
@@ -3837,9 +3923,10 @@ function openAccountDialog(accountId) {
         if (r) state.activeAccountId = r.account.id;
       }
       if (!next) return;
-      if (!(await limitsOK(next))) return; // a new opening balance or limit
+      const ok = await limitsOK(next, { offerCover: false }); // a new opening balance or limit
+      if (!ok) return;
       dlg.close();
-      commit(next, existing ? 'Account updated' : 'Account added');
+      commit(ok.ledger, `${existing ? 'Account updated' : 'Account added'}${ok.note}`);
       if (isOpen('settingsDialog')) renderSettings();
     },
   },
