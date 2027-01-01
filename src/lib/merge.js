@@ -48,7 +48,7 @@ import { mergeReceipts } from './receipts.js';
  * @returns {{ merged: Array<Object>, conflicts: MergeConflict[] }}
  */
 export function mergeCollection(base, local, remote, entityType) {
-  if (entityType === 'transaction') ({ local, remote } = alignReceipts(base, local, remote));
+  if (entityType === 'transaction') ({ local, remote } = alignLinkNotes(...Object.values(alignReceipts(base, local, remote))));
   const baseMap = toMap(base);
   const localMap = toMap(local);
   const remoteMap = toMap(remote);
@@ -219,6 +219,27 @@ function alignReceipts(base, local, remote) {
     return { ...(only ? other : t), receipts: mergeReceipts(t.receipts, other.receipts) };
   };
   return { local: local.map(fix(l, r)), remote: remote.map(fix(r, l)) };
+}
+
+/**
+ * v0.16.0: a linked entry added by this person on one device and filled in from
+ * the joint file on another differs only in the note saying so (links.js). That
+ * is never a clash: the note is dropped.
+ */
+function alignLinkNotes(local, remote) {
+  const l = toMap(local);
+  const r = toMap(remote);
+  const bare = (t) => {
+    if (!t?.link || !('note' in t.link)) return t;
+    const { note, ...link } = t.link; // eslint-disable-line no-unused-vars
+    return { ...t, link };
+  };
+  const fix = (theirs) => (t) => {
+    const other = theirs.get(t.id);
+    if (!other || (t.link?.note === undefined) === (other.link?.note === undefined)) return t;
+    return deepEqual(bare(t), bare(other)) ? bare(t) : t;
+  };
+  return { local: local.map(fix(r)), remote: remote.map(fix(l)) };
 }
 
 function toMap(items) {

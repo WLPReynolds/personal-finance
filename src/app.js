@@ -29,8 +29,12 @@ import { syncReceipts, fetchReceipt, personKey } from './lib/receipts-sync.js';
 import { claimsOn } from './lib/expenses.js';
 import { archiveLinks, linkDecisions, setArchiveLinks } from './lib/finder.js';
 import {
-  JOINT_FOLDER_NAME, JOINT_FILE_NAME, emptyJointLedger, isJointLedger, addJointAccount, combineLedgers, splitLedger,
+  JOINT_FOLDER_NAME, JOINT_FILE_NAME, emptyJointLedger, isJointLedger, addJointAccount, combineLedgers, splitLedger, moveInDisplay,
 } from './lib/joint.js';
+import {
+  personIdOf, peopleNames, setPersonName, linkAcross, settleLinks, linkInfo, matchHalves, addMissingHalf, deleteHalf, isCrossTransfer,
+  linkCandidates, linkEntries, itemCandidates, shareItem, oneSidedMonths, inStep,
+} from './lib/links.js';
 import {
   emptyLedger, addAccount, updateAccount, deleteAccount, moveAccount,
   addTransaction, updateTransaction, deleteTransaction, setStatementMonth,
@@ -78,7 +82,7 @@ import { iosInstallState, hintBannerDue } from './lib/install-hint.js';
 import { monthDays, sparklineSvg } from './lib/sparkline.js';
 import { nextPayday, daysUntil, leftUntilPayday, spentThisMonth, spendComparison, comingUp, allWarnings } from './lib/month-card.js';
 
-export const APP_VERSION = '0.15.34';
+export const APP_VERSION = '0.16.0';
 
 const state = {
   // v0.14: `ledger` is what every screen draws from. With the joint account
@@ -88,7 +92,10 @@ const state = {
   ledger: null,
   personal: null,
   joint: null,
-  jointSettings: { enabled: false }, // this device's switch (never synced)
+  jointSettings: { enabled: false }, // this device's switch, and v0.16.0 where the joint accounts sit: { enabled, after } (never synced)
+  jointSynced: false, // v0.16.0: the joint file has synced since the app opened
+  seenHalves: new Set(), // v0.16.0: ids of this person's linked halves held since the app opened (links.js settleLinks)
+  linkSkips: new Set(readPref('linkSkips', '').split(',').filter(Boolean)), // v0.16.0: answered "Not a pair" or "Leave it" in Link transfers (ids only, per device)
   meta: {},
   activeAccountId: null,
   viewMode: readPref('viewMode', 'auto'), // 'auto' | 'list' | 'grid'
@@ -227,7 +234,8 @@ function toast(message, kind = 'ok') {
  * over whatever sheet is open.
  * @param {string} message  blank lines split paragraphs
  * @param {{title?: string, okLabel?: string, cancelLabel?: string|null, danger?: boolean, extra?: {el: Node, button: HTMLButtonElement, value: () => any}|null}} [o]
- *   extra (v0.15.33): a small form under the message with its own button; that button resolves to value() (null = stay open)
+ *   extra (v0.15.33): a small form under the message with its own button; that button resolves to value() (null = stay open).
+ *   Without a button it is just something to read or tick (v0.16.0)
  * @returns {Promise<boolean|any>}
  */
 let msgQueue = Promise.resolve();
@@ -240,9 +248,9 @@ function messageBox(message, { title = '', okLabel = 'OK', cancelLabel = 'Cancel
     // Resolved inside the click itself (not the later 'close' event) so anything
     // that needs a fresh tap — Google sign-in — still has one.
     const done = (v) => { if (!settled) { settled = true; resolve(v); } };
-    const ok = h('button', { type: 'button', class: `${danger ? 'btn-primary msg-danger' : extra ? 'btn-secondary' : 'btn-primary'} msg-ok`, onclick: () => { done(true); dlg.close(); } }, okLabel);
+    const ok = h('button', { type: 'button', class: `${danger ? 'btn-primary msg-danger' : extra?.button ? 'btn-secondary' : 'btn-primary'} msg-ok`, onclick: () => { done(true); dlg.close(); } }, okLabel);
     const cancel = cancelLabel ? h('button', { type: 'button', class: 'btn-secondary', onclick: () => { done(false); dlg.close(); } }, cancelLabel) : null;
-    extra?.button.addEventListener('click', () => { const v = extra.value(); if (v !== null) { done(v); dlg.close(); } });
+    extra?.button?.addEventListener('click', () => { const v = extra.value(); if (v !== null) { done(v); dlg.close(); } });
     dlg.addEventListener('close', () => { done(!cancelLabel); gone(); }, { once: true }); // Escape / tap outside: false for a question, true for a plain notice
     dlg.replaceChildren(h('div', { class: 'sheet-body msg-body', role: 'alertdialog', 'aria-labelledby': 'msgTitle', 'aria-describedby': 'msgText' },
       title ? h('h2', { id: 'msgTitle', class: 'msg-title' }, title) : null,
@@ -250,7 +258,7 @@ function messageBox(message, { title = '', okLabel = 'OK', cancelLabel = 'Cancel
       extra?.el,
       h('div', { class: 'msg-actions' }, cancel, ok, extra?.button)));
     openDialog(dlg);
-    (danger && cancel ? cancel : extra && !extra.button.disabled ? extra.button : ok).focus(); // a destructive question starts on the safe button
+    (danger && cancel ? cancel : extra?.button && !extra.button.disabled ? extra.button : ok).focus(); // a destructive question starts on the safe button
   });
   const p = msgQueue.then(show);
   // The answer is given in the click, but 'close' arrives a moment later. The next box waits for it: shown
@@ -266,17 +274,17 @@ function accountById(id) {
 }
 /** v0.14: rebuild the display ledger after either real ledger changes. */
 function recombine() {
-  state.ledger = state.joint ? combineLedgers(state.personal, state.joint) : state.personal;
+  state.ledger = state.joint ? combineLedgers(state.personal, state.joint, { person: personIdOf(state.personal), after: state.jointSettings.after ?? null }) : state.personal;
+  for (const t of state.personal?.transactions ?? []) if (t.link) state.seenHalves.add(t.id);
+}
+/** v0.16.0: what lib/links.js needs to know about this device. */
+function linkCtx() {
+  return { jointIds: jointIds(), person: personIdOf(state.personal), today: todayIso(), holidays: state.holidays };
 }
 function jointIds() {
   return new Set(state.joint?.accounts.map((a) => a.id) ?? []);
 }
 const isJointAccount = (a) => Boolean(a && state.joint?.accounts.some((j) => j.id === a.id));
-/** Accounts an entry on `accountId` may be linked with: v0.14 keeps the two files apart. */
-function sameFileAccounts(accountId) {
-  const ids = jointIds();
-  return state.ledger.accounts.filter((a) => ids.has(a.id) === ids.has(accountId));
-}
 function visibleAccounts() {
   return state.ledger.accounts.filter((a) => a.active);
 }
@@ -569,6 +577,84 @@ function projectionTags(p, today) {
   const from = p.amountSource === 'tracker' && p.amount === p.seriesAmount ? ' · ticket tracker'
     : p.amountSource === 'fallback' && p.amount === p.seriesAmount ? ' · estimate (no tracker figure)' : '';
   return { cls: '', label: (p.changed ? `projected · changed for this ${p.period?.length === 10 ? 'one' : 'month'}` : 'projected') + from };
+}
+
+// ------------------------------------------------------------------ v0.16.0 linked transfers: what a row says
+
+const linkInfoNow = () => linkInfo(state.personal, state.joint, { person: personIdOf(state.personal), jointSynced: state.jointSynced });
+const accountName = (id) => accountById(id)?.name ?? 'the other account';
+const personName = (person) => peopleNames(state.joint)[person] ?? 'the other person';
+/** Short tag for an entry from linkInfo, or null: { text, cls } (cls 'off' = needs a look). */
+function linkTag(t, info) {
+  const i = info.get(t.id);
+  if (!i) return null;
+  switch (i.kind) {
+    case 'mismatch': return { text: 'halves don’t match — tap', cls: 'off' };
+    case 'missing': return { text: `${accountName(t.link.accountId)} half missing — tap`, cls: 'off' };
+    case 'missing-own': return { text: 'your half is missing — tap', cls: 'off' };
+    case 'person': return { text: `${t.direction === 'credit' ? 'from' : 'to'} ${i.name ?? 'the other person'}`, cls: '' };
+    case 'updated': return { text: i.amount !== t.amount ? `updated to ${formatPence(t.amount)} to match ${accountName(t.link.accountId)}` : `moved to ${shortDate(t.date)} to match ${accountName(t.link.accountId)}`, cls: 'note' };
+    case 'added': return { text: `added from ${accountName(t.link.accountId)}`, cls: 'note' };
+    default: return null;
+  }
+}
+/** The same for a projected entry of the OTHER person's contribution ("from Alison"). */
+function projectedPerson(p) {
+  const item = p?.itemId ? recurringItems(state.ledger).find((i) => i.id === p.itemId) : null;
+  return item?.link && item.kind !== 'transfer' ? { text: `${item.kind === 'in' ? 'from' : 'to'} ${personName(item.link.person)}`, cls: '' } : null;
+}
+const linkTagEl = (tag, sep = '') => (tag ? h('span', { class: `link-tag ${tag.cls}` }, sep + tag.text) : null);
+
+/** Save a change to linked halves: asks before unticking a reconciled entry, then the usual limit warnings. */
+async function saveLinkChange(next, message) {
+  if (!next) return false;
+  const base = ledgerSnapshot();
+  const unticked = state.ledger.transactions.filter((t) => isReconciled(t) && next.transactions.some((n) => n.id === t.id && !isReconciled(n)));
+  if (unticked.length && !(await confirmBox(`The ${unticked.map((t) => accountName(t.accountId)).join(' and ')} entry has been reconciled.\n\nChanging it will untick it so you can check it again.`, { title: 'Reconciled entry', okLabel: 'Save anyway' }))) return false;
+  if (ledgerMoved(base)) return false;
+  const ok = await limitsOK(next, { offerCover: false });
+  if (!ok) return false;
+  await commit(ok.ledger, message);
+  return true;
+}
+/** Wording of the two choices when halves differ: [joint, own], the joint account's figure first. */
+function figureChoices(p, j) {
+  const showDate = p.date !== j.date;
+  const fig = (t) => (p.amount !== j.amount ? `${formatPence(t.amount)}${showDate ? `, ${shortDate(t.date)}` : ''}` : shortDate(t.date));
+  return [
+    `Use ${fig(j)} (${isReconciled(j) ? 'matches the bank statement' : `${accountName(j.accountId)}’s figure`})`,
+    `Use ${fig(p)} (${accountName(p.accountId)})`,
+  ];
+}
+/** The box in an entry's form about its other half, or null. close() shuts the form. */
+function linkPanel(t, close) {
+  const i = linkInfoNow().get(t.id);
+  if (!i) return null;
+  const act = (label, primary, fn, message) => h('button', {
+    type: 'button', class: primary ? 'btn-primary' : 'btn-secondary',
+    onclick: async () => { if (await saveLinkChange(attempt(fn), message)) close(); },
+  }, label);
+  const box = (...kids) => h('div', { class: 'linked link-panel' }, ...kids);
+  if (i.kind === 'mismatch') {
+    const [useJoint, useOwn] = figureChoices(i.p, i.j);
+    const say = (x) => `${accountName(x.accountId)}: ${formatPence(x.amount)} on ${longDate(x.date)}${isReconciled(x) ? ', ticked' : ''}`;
+    return box(h('strong', {}, 'The two halves don’t match'), h('p', { class: 'small' }, say(i.j)), h('p', { class: 'small' }, say(i.p)),
+      h('div', { class: 'btn-row' },
+        act(useJoint, true, () => matchHalves(state.ledger, i.p.link.id, 'joint'), 'Halves match'),
+        act(useOwn, false, () => matchHalves(state.ledger, i.p.link.id, 'personal'), 'Halves match')));
+  }
+  if (i.kind === 'missing' || i.kind === 'missing-own') {
+    const own = i.kind === 'missing-own' ? recurringItems(state.ledger).find((r) => r.id === t.scheduledItemId) : null;
+    const name = own ? accountName(own.link.accountId) : accountName(t.link.accountId);
+    return box(h('p', {}, `The ${name} half of this transfer isn’t there.`),
+      h('div', { class: 'btn-row' }, act(`Add the ${name} half`, true, () => addMissingHalf(state.ledger, t.id, linkCtx()), `Added to ${name}`)));
+  }
+  if (i.kind === 'person') {
+    const who = i.name ?? 'the other person';
+    return box(`⇄ Linked with ${who}’s own account. If you change it here, their half follows the next time their app syncs.`);
+  }
+  return box(i.kind === 'added' ? `Confirmed on ${accountName(t.link.accountId)}, so this half was added for you.`
+    : `This was ${formatPence(i.amount)} on ${longDate(i.date)}. It was changed to match ${accountName(t.link.accountId)}.`);
 }
 
 // ------------------------------------------------------------------ card statements
@@ -1007,9 +1093,31 @@ function scheduleSync(delay = 4000) {
 }
 /** Background sync of both files (never opens Google's window). Joint runs on its own; its problems stay on its own status. */
 function syncBoth() {
-  const personal = sync.sync().then(afterSync);
-  runJointSync().then((r) => afterJointSync(r));
-  return personal;
+  const personal = sync.sync();
+  const joint = runJointSync();
+  joint.then((r) => afterJointSync(r));
+  Promise.all([personal, joint]).then(([p, j]) => settleAfterSync(p, j));
+  return personal.then(afterSync);
+}
+const reachedDrive = (r) => ['pushed', 'merged', 'unchanged'].includes(r?.status);
+/**
+ * v0.16.0: once BOTH files have synced, bring this person's own linked halves into
+ * line with the joint file (links.js settleLinks). With only one of them fresh, an
+ * older figure could be taken for a correction.
+ */
+async function settleAfterSync(p, j) {
+  if (!jointActive() || !reachedDrive(j)) return;
+  const first = !state.jointSynced;
+  state.jointSynced = true;
+  if (reachedDrive(p)) {
+    try {
+      const r = settleLinks(state.personal, state.joint, personIdOf(state.personal), { seen: state.seenHalves });
+      if (r.personal !== state.personal) { await commitParts({ personal: r.personal }); return; }
+    } catch (err) {
+      console.error(err); // the joint file never stops the personal one
+    }
+  }
+  if (first) render(); // "missing" tags can show from now on
 }
 
 /** Tap-driven sync: the only path that may open Google's sign-in window. */
@@ -1021,7 +1129,7 @@ function syncFromTap() {
   const personal = sync.sync({ interactive: true });
   if (!jointActive()) { personal.then((r) => afterSync(r, true)); return; }
   const joint = runJointSync({ interactive: true });
-  Promise.all([personal, joint]).then(([p, j]) => afterBothFromTap(p, j));
+  Promise.all([personal, joint]).then(async ([p, j]) => { await settleAfterSync(p, j); afterBothFromTap(p, j); });
 }
 
 /** v0.14: what one file's sync came to, in a few words. */
@@ -1223,6 +1331,7 @@ function openConflictDialog(engine = sync) {
 async function commit(nextLedger, message) {
   let parts;
   try {
+    if (state.joint) nextLedger = linkAcross(nextLedger, state.ledger, linkCtx()); // v0.16.0: a new transfer between the two files becomes two linked halves
     parts = state.joint
       ? splitLedger(nextLedger, { personal: state.personal, joint: state.joint })
       : { personal: nextLedger, joint: null, personalChanged: true, jointChanged: false };
@@ -1569,7 +1678,7 @@ function monthCard(view, today, accounts) {
     tile('Spent this month', spent, cmpEl, 'mc-spent'),
     joint.size ? tile('Joint spending', spentThisMonth(state.ledger, [...joint], today), null, 'mc-joint') : null);
 
-  const bills = comingUp(view, today);
+  const bills = comingUp(view, today, 7, joint); // v0.16.0: still lists money into a joint account
   const billRows = bills.map((t) => h('li', {},
     h('button', {
       type: 'button', class: 'mc-bill',
@@ -1755,6 +1864,7 @@ function renderList(accounts) {
 
   // Oldest first, same order as the grid: future entries at the bottom.
   const running = accountRunning(view, active);
+  const links = linkInfoNow(); // v0.16.0
   // v0.15.10: in light mode the day bands are tinted with the bank's main colour (styles.css).
   // Light brand colours (Klarna's pink) carry their own ink, so the band uses a stronger tint with that ink.
   const bankStyle = institutionStyle(active.institution);
@@ -1793,6 +1903,7 @@ function renderList(accounts) {
     const tags = p ? projectionTags(p, today) : t.ticketAlert ? { cls: 'alert', label: ALERT_MISSING } : null;
     const env = envTag(t, active);
     const move = isEnvelopeMove(t);
+    const link = p ? projectedPerson(p) : linkTag(t, links);
     feed.append(h('li', { dataset: { month: tMonth } },
       h('button', {
         type: 'button',
@@ -1805,12 +1916,13 @@ function renderList(accounts) {
             p ? null : expensesUI.rowMark(t, active),
             h('span', { class: 'desc-text' }, t.description || '(no description)'),
             t.seriesNo ? h('span', { class: 'series-no' }, numberLabel(t.seriesNo)) : null),
-          otherAcc || tags || t.stmtTag || env ? h('span', { class: 'entry-link' },
+          otherAcc || tags || t.stmtTag || env || link ? h('span', { class: 'entry-link' },
             otherAcc ? `${t.direction === 'debit' ? '→' : '←'} ${otherAcc.name}` : '',
             otherAcc && tags ? ' · ' : '',
             tags ? h('span', { class: 'rec-tag' }, tags.label) : null,
             t.stmtTag ? h('span', { class: 'stmt-tag' }, (otherAcc || tags ? ' · ' : '') + stmtTagText(t.stmtTag, t.stmtMonth, active)) : null,
-            env ? h('span', { class: `env-tag ${env.cls}` }, (otherAcc || tags || t.stmtTag ? ' · ' : '') + env.text) : null) : null),
+            env ? h('span', { class: `env-tag ${env.cls}` }, (otherAcc || tags || t.stmtTag ? ' · ' : '') + env.text) : null,
+            linkTagEl(link, otherAcc || tags || t.stmtTag || env ? ' · ' : '')) : null),
         move
           ? h('span', { class: 'entry-amt muted' }, 'move')
           : t.kind === 'note'
@@ -1885,6 +1997,8 @@ function renderGrid(accounts) {
 
   const view = viewLedger();
   const rows = buildGridRows(view, accounts);
+  const links = linkInfoNow(); // v0.16.0
+  const linkedTx = links.size ? new Map(state.ledger.transactions.map((t) => [t.id, t])) : null;
   const today = todayIso();
   const reconciledIds = new Set(state.ledger.transactions.filter(isReconciled).map((t) => t.id));
   const alertIds = new Set(view.transactions.filter((t) => t.ticketAlert).map((t) => t.id));
@@ -1964,6 +2078,8 @@ function renderGrid(accounts) {
     const tags = p ? projectionTags(p, today) : alert ? { cls: 'alert', label: ALERT_MISSING } : null;
     const openRow = () => (p ? openProjection(p) : openTxDialog({ txId: row.txIds[0] }));
     const env = rowEnvTag(row);
+    const linkedId = p ? null : row.txIds.find((id) => links.has(id));
+    const link = p ? projectedPerson(p) : linkedId ? linkTag(linkedTx.get(linkedId), links) : null;
     const claimMark = p ? null : (() => { // v0.15.8
       for (const a of accounts) {
         const c = row.cells[a.id];
@@ -1978,13 +2094,15 @@ function renderGrid(accounts) {
       dataset: { date: row.date, rowId: row.id }, // v0.15: Find jumps here
     },
       h('td', { class: 'sticky-l c-date clickable', onclick: openRow }, shortDate(row.date)),
-      h('td', { class: 'sticky-l2 c-desc clickable', title: `${row.description}${row.seriesNo ? ` ${numberLabel(row.seriesNo)}` : ''}${p ? ` — ${tags.label}` : ''}`, onclick: openRow },
+      h('td', { class: 'sticky-l2 c-desc clickable', title: `${row.description}${row.seriesNo ? ` ${numberLabel(row.seriesNo)}` : ''}${p ? ` — ${tags.label}` : ''}${link ? ` — ${link.text}` : ''}`, onclick: openRow },
+        link?.cls === 'off' ? h('span', { class: 'link-tag off' }, '⚠ ') : null, // the tag itself can be cut off in a narrow column
         p ? h('span', { class: 'rec-icon', title: `${p.itemId ? 'Recurring' : 'Ticket purchases'} — ${tags.label}` }, p.itemId ? '↻ ' : p.kind === 'ticketReturn' ? '🔒 ' : '🎟 ') : null,
         row.isTransfer ? h('span', { class: 'link-icon', title: 'Linked transfer' }, '⇄ ') : null, claimMark, row.description,
         row.seriesNo ? h('span', { class: 'series-no' }, ` ${numberLabel(row.seriesNo)}`) : null,
         row.stmtTag ? h('span', { class: 'stmt-tag' }, ` ${stmtTagText(row.stmtTag.tag, row.stmtTag.month, accountById(Object.keys(row.cells).find((id) => statementConfig(accountById(id)))) ?? accounts[0])}`) : null,
         env ? h('span', { class: `env-tag ${env.cls}` }, ` · ${env.text}`) : null,
-        tags && (p ? !p.itemId && tags.cls : true) ? h('span', { class: tags.cls === 'alert' ? 'alert-tag' : 'rec-tag' }, ` · ${tags.label}`) : null));
+        tags && (p ? !p.itemId && tags.cls : true) ? h('span', { class: tags.cls === 'alert' ? 'alert-tag' : 'rec-tag' }, ` · ${tags.label}`) : null,
+        linkTagEl(link, ' · ')));
     for (const a of accounts) {
       const cell = row.cells[a.id];
       const rec = cell?.txId && reconciledIds.has(cell.txId) ? ' is-rec' : '';
@@ -2102,18 +2220,20 @@ function openTxDialog(opts) {
   const date = h('input', { type: 'date', required: true, value: existing?.date ?? opts.date ?? todayIso() });
   const dateWarn = h('div', { class: 'warn small', hidden: true });
 
-  const others = sameFileAccounts(account.id).filter((a) => a.id !== account.id && a.active); // v0.14: never across the two files
+  const others = state.ledger.accounts.filter((a) => a.id !== account.id && a.active); // v0.16.0: joint accounts too
+  // v0.16.0: the other half of a transfer with a joint account, whether or not the two match
+  const otherHalf = existing?.link ? state.ledger.transactions.find((t) => t.id !== existing.id && t.link?.id === existing.link.id) ?? null : null;
   const counterpartSelect = h('select', {},
     h('option', { value: '' }, 'No — just this account'),
     others.map((a) => h('option', { value: a.id }, a.name)));
   const counterpartHint = h('div', { class: 'muted small' });
   const fromItem = existing?.scheduledItemId ? recurringItems(state.ledger).find((i) => i.id === existing.scheduledItemId) : null;
   const recurringNote = existing?.scheduledItemId
-    ? h('div', { class: 'linked' }, `↻ Confirmed entry of “${fromItem?.description ?? 'a deleted recurring item'}” for ${periodLabel(existing.scheduledPeriod ?? existing.date.slice(0, 7))}.`,
+    ? h('div', { class: 'linked' }, `↻ Confirmed entry of “${fromItem?.description ?? (existing.link && !state.joint ? 'a recurring item on the joint account' : 'a deleted recurring item')}” for ${periodLabel(existing.scheduledPeriod ?? existing.date.slice(0, 7))}.`,
         fromItem ? ' Deleting it puts the projected entry back.' : '')
     : null;
   const counterpartField = existing
-    ? (counterpart ? h('div', { class: 'linked' }, '⇄ Linked: changes also update ', h('strong', {}, accountById(counterpart.accountId)?.name ?? 'other account'), ` (${counterpart.direction}). Delete removes both.`) : null)
+    ? (counterpart ? h('div', { class: 'linked' }, '⇄ Linked: changes also update ', h('strong', {}, accountById(counterpart.accountId)?.name ?? 'other account'), ` (${counterpart.direction}). ${isCrossTransfer(existing) ? 'Delete asks about both.' : 'Delete removes both.'}`) : null)
     : h('label', { class: 'field' }, h('span', {}, 'Also record in another account?'), counterpartSelect, counterpartHint);
 
   // Which card statement it's on — offered only near a statement date (statements.js)
@@ -2306,6 +2426,7 @@ function openTxDialog(opts) {
         }));
       }
       if (!next) return;
+      if (state.joint) next = linkAcross(next, state.ledger, linkCtx()); // v0.16.0: now, so the ids used below are the ones saved
       // v0.15.25 the Parking tick (only when the tick is on the form: sharing off leaves every flag as it was)
       if (pkField) {
         const pkId = existing ? existing.id : next.transactions.at(-1).id;
@@ -2352,6 +2473,7 @@ function openTxDialog(opts) {
     h('h2', {}, `${existing ? 'Edit' : 'New'} entry · ${account.name}`),
     h('button', { type: 'button', class: 'btn-ghost icon-btn', 'aria-label': 'Close', onclick: () => dlg.close() }, '✕')),
   opts.note ? h('div', { class: 'linked' }, opts.note) : null,
+  existing ? linkPanel(existing, () => dlg.close()) : null,
   seg,
   amountField,
   h('label', { class: 'field' }, h('span', {}, 'Description'), desc, datalist),
@@ -2369,10 +2491,18 @@ function openTxDialog(opts) {
     existing ? h('button', {
       type: 'button', class: 'btn-danger',
       onclick: async () => {
-        const recNote = isReconciled(existing) || isReconciled(counterpart) ? '\n\nIt has been reconciled — the bank shows it.' : '';
+        const recNote = isReconciled(existing) || isReconciled(otherHalf ?? counterpart) ? '\n\nIt has been reconciled — the bank shows it.' : '';
         const fenced = isRingFenced(state.ledger, existing.id);
-        if (!(await confirmBox((counterpart ? 'Delete this entry and its linked entry in the other account?' : fenced ? 'Delete this entry and its ring-fence transfer?' : 'Delete this entry?') + recNote, { title: 'Delete entry', okLabel: 'Delete', danger: true }))) return;
-        const next = fenced ? removeRingFence(deleteTransaction(state.ledger, existing.id), existing.id) : deleteTransaction(state.ledger, existing.id);
+        // v0.16.0: with a joint account, the other half is a question of its own (both, unless unticked)
+        const both = otherHalf ? h('input', { type: 'checkbox', class: 'del-both', checked: true }) : null;
+        const extra = both ? { el: h('label', { class: 'check' }, both, h('span', {}, `Delete the ${accountName(otherHalf.accountId)} half too`)) } : null;
+        const theirs = existing.link && !otherHalf && linkInfoNow().get(existing.id)?.kind === 'person' && existing.link.person !== personIdOf(state.personal)
+          ? `\n\n${personName(existing.link.person)}’s own half stays in their account, marked as missing its other half.` : '';
+        if (!(await confirmBox((otherHalf ? `Delete this entry from ${account.name}?` : counterpart ? 'Delete this entry and its linked entry in the other account?' : fenced ? 'Delete this entry and its ring-fence transfer?' : 'Delete this entry?') + theirs + recNote, { title: 'Delete entry', okLabel: 'Delete', danger: true, extra }))) return;
+        const gone = otherHalf
+          ? (both.checked ? deleteTransaction(deleteTransaction(state.ledger, existing.id), otherHalf.id) : deleteHalf(state.ledger, existing.id))
+          : deleteTransaction(state.ledger, existing.id);
+        const next = fenced ? removeRingFence(gone, existing.id) : gone;
         const ok = await limitsOK(next);
         if (!ok) return;
         dlg.close();
@@ -2440,7 +2570,9 @@ function itemAccountsText(item) {
     const acc = accountById(item.accountId);
     return `${name(item.accountId)} · ${envelopeName(acc, item.fromEnvelopeId ?? null)} → ${envelopeName(acc, item.toEnvelopeId ?? null)}`;
   }
-  const text = item.kind === 'transfer' ? `${name(item.accountId)} → ${name(item.toAccountId)}` : name(item.accountId);
+  const text = item.kind === 'transfer' ? `${name(item.accountId)} → ${name(item.toAccountId)}`
+    : item.link ? (item.kind === 'in' ? `${personName(item.link.person)} → ${name(item.accountId)}` : `${name(item.accountId)} → ${personName(item.link.person)}`) // v0.16.0
+      : name(item.accountId);
   const envAcc = item.envelopeSplits ? accountById(envelopeLegAccountId(item, state.ledger.accounts)) : null;
   return envAcc ? `${text} · ${splitsNames(item.envelopeSplits, envAcc)}` : text;
 }
@@ -2530,6 +2662,9 @@ function openOccurrenceDialog(itemId, period) {
   const moveLine = item.kind === 'move'
     ? h('p', { class: 'stmt-info' }, `Moves money from ${envelopeName(account, item.fromEnvelopeId ?? null)} to ${envelopeName(account, item.toEnvelopeId ?? null)} inside ${account?.name ?? 'the account'}. The account’s balance doesn’t change.`)
     : null;
+  const personLine = item.link && item.kind !== 'transfer' // v0.16.0: the other person's contribution
+    ? h('p', { class: 'stmt-info' }, `This is ${personName(item.link.person)}’s. Either of you can confirm it: their own account’s half is added the next time their app syncs.`)
+    : null;
   const status = p.skipped
     ? `Skipped for ${periodLabel(period)}.`
     : p.date < today ? `Due ${longDate(p.date)} — not confirmed yet.`
@@ -2550,6 +2685,7 @@ function openOccurrenceDialog(itemId, period) {
         stmtLine,
         trackerLine,
         moveLine,
+        personLine,
         h('label', { class: 'field' }, h('span', {}, 'Amount (£)'), amount),
         h('div', { class: 'field-pair' },
           h('label', { class: 'field' }, h('span', {}, 'Date'), date),
@@ -2985,6 +3121,7 @@ function openReconcileDialog(accountId, period = null) {
 
     const hide = h('input', { type: 'checkbox', checked: reconHideTicked, onchange: () => { reconHideTicked = hide.checked; draw(); } });
     const shown = scope.entries.filter((e) => !(reconHideTicked && e.reconciled));
+    const links = linkInfoNow();
     const periodText = scope.kind === 'statement'
       ? `Entries on the ${longDate(scope.closingDate)} statement`
       : `${longDate(scope.fromDate)} to ${longDate(scope.closingDate)}`;
@@ -2999,6 +3136,7 @@ function openReconcileDialog(accountId, period = null) {
           h('span', { class: 'recon-desc' }, t.description || '(no description)'),
           h('span', { class: 'muted small' }, shortDate(t.date),
             otherAcc ? ` · ${t.direction === 'debit' ? '→' : '←'} ${otherAcc.name}` : '',
+            linkTagEl(linkTag(t, links), ' · '),
             inPeriod ? '' : h('span', { class: 'recon-earlier' }, ' · earlier, not ticked yet'))),
         h('span', { class: `recon-amt ${t.direction}` }, `${t.direction === 'credit' ? '+' : '−'}${formatPence(t.amount)}`)));
     });
@@ -3046,6 +3184,8 @@ function openRecurringEditor(itemId) {
   const defaultAccount = existing?.accountId ?? (accountById(state.activeAccountId)?.id ?? accounts[0].id);
 
   let kind = existing?.kind ?? 'out';
+  // v0.16.0: the other person's contribution: its amount and dates are shared, but whose accounts it joins isn't yours to change
+  const theirs = existing?.link && existing.kind !== 'transfer' ? personName(existing.link.person) : null;
   const desc = h('input', { type: 'text', autocomplete: 'off', placeholder: 'e.g. Netflix', value: existing?.description ?? '' });
   const seg = h('div', { class: 'seg', role: 'radiogroup' },
     [['out', 'Money out'], ['in', 'Money in'], ['transfer', 'Transfer / card payment'], ['move', 'Move between envelopes']].map(([v, label]) =>
@@ -3089,8 +3229,8 @@ function openRecurringEditor(itemId) {
     account.replaceChildren(...accountOptions(sel, list));
     fillEnv();
   }
-  // v0.14: a transfer stays within one file (your accounts, or the joint account)
-  const toChoices = (fromId) => { const ok = new Set(sameFileAccounts(fromId).map((a) => a.id)); return accounts.filter((a) => ok.has(a.id)); };
+  // v0.16.0: to or from a joint account as well (lib/links.js keeps it in the joint file)
+  const toChoices = () => accounts;
   const defaultTo = (fromId) => { const list = toChoices(fromId); return list.find((a) => a.id !== fromId && a.type === 'credit')?.id ?? list.find((a) => a.id !== fromId)?.id; };
   const toAccount = h('select', {}, accountOptions(existing?.toAccountId ?? defaultTo(defaultAccount), toChoices(defaultAccount)));
   account.addEventListener('change', () => {
@@ -3358,6 +3498,7 @@ function openRecurringEditor(itemId) {
     h('h2', {}, existing ? 'Edit recurring item' : 'New recurring item'),
     h('button', { type: 'button', class: 'btn-ghost icon-btn', 'aria-label': 'Close', onclick: () => dlg.close() }, '✕')),
   existing ? h('p', { class: 'muted small' }, 'Changes apply to every month not yet confirmed. Confirmed entries stay as they are.') : null,
+  theirs ? h('p', { class: 'linked' }, `⇄ Linked with ${theirs}’s own account. Changes here apply to both of you.`) : null,
   h('label', { class: 'field' }, h('span', {}, 'Description'), desc),
   seg,
   h('div', { class: 'field-pair' }, h('label', { class: 'field' }, accountLabel, account), toField),
@@ -3396,6 +3537,7 @@ function openRecurringEditor(itemId) {
     }, 'Delete') : h('span'),
     h('button', { type: 'submit', class: 'btn-primary' }, existing ? 'Save' : 'Add')));
 
+  if (theirs) { for (const b of seg.children) b.disabled = true; account.disabled = true; }
   dlg.replaceChildren(form);
   sync();
   openDialog(dlg);
@@ -3940,7 +4082,7 @@ function openAccountDialog(accountId) {
     h('button', { type: 'button', class: 'btn-ghost icon-btn', 'aria-label': 'Close', onclick: () => dlg.close() }, '✕')),
   h('label', { class: 'field' }, h('span', {}, 'Name'), name),
   isJoint
-    ? h('p', { class: 'muted small' }, `Your joint account with Alison. Kept in its own Drive file (My Drive/${JOINT_FOLDER_NAME}/${JOINT_FILE_NAME}), apart from your own accounts.`)
+    ? h('p', { class: 'muted small' }, `Your joint account. Kept in its own Drive file (My Drive/${JOINT_FOLDER_NAME}/${JOINT_FILE_NAME}), apart from your own accounts.`)
     : h('div', { class: 'field-pair' },
         h('label', { class: 'field' }, h('span', {}, 'Type'), type),
         h('label', { class: 'field' }, h('span', {}, 'Colour (bank)'), inst)),
@@ -4070,16 +4212,31 @@ function renderSettings() {
     try { return Boolean(navigator.canShare?.({ files: [new File(['{}'], 'x.json', { type: 'application/json' })] })); } catch { return false; }
   })();
 
-  // v0.14: the joint account is pinned first; the arrows move your own accounts among themselves
-  const firstOwn = l.accounts.findIndex((a) => !isJointAccount(a));
+  // v0.16.0: the joint accounts can be moved too, as a group; where they sit is this device's own choice
+  const shared = jointIds();
+  const move = async (id, delta) => {
+    const r = moveInDisplay(state.ledger.accounts, shared, id, delta);
+    if (shared.size && r.after !== (state.jointSettings.after ?? null)) {
+      state.jointSettings = { ...state.jointSettings, after: r.after };
+      await saveJointSettings(state.jointSettings);
+    }
+    if (r.order) await commit({ ...moveAccount(state.ledger, id, 0), accounts: r.order.map(accountById).concat(l.accounts.filter((a) => shared.has(a.id))) });
+    else { recombine(); render(); }
+    renderSettings();
+  };
   const accountsList = h('ul', { class: 'acc-list' },
-    l.accounts.map((a, i) => h('li', { class: a.active ? '' : 'inactive' },
-      swatch(a),
-      h('span', { class: 'acc-list-name' }, a.name, a.active ? '' : ' (hidden)', isJointAccount(a) ? h('span', { class: 'muted small' }, ' · pinned first') : ''),
-      isJointAccount(a) ? [h('span', { class: 'icon-btn' }), h('span', { class: 'icon-btn' })] : [
-        h('button', { type: 'button', class: 'btn-ghost icon-btn', 'aria-label': 'Move up', disabled: i === firstOwn, onclick: () => { commit(moveAccount(state.ledger, a.id, -1)).then(renderSettings); } }, '▲'),
-        h('button', { type: 'button', class: 'btn-ghost icon-btn', 'aria-label': 'Move down', disabled: i === l.accounts.length - 1, onclick: () => { commit(moveAccount(state.ledger, a.id, 1)).then(renderSettings); } }, '▼')],
-      h('button', { type: 'button', class: 'btn-ghost', onclick: () => openAccountDialog(a.id) }, 'Edit'))));
+    l.accounts.map((a, i) => {
+      const group = l.accounts.map((x, n) => (shared.has(x.id) ? n : -1)).filter((n) => n >= 0);
+      const first = shared.has(a.id) ? group[0] : i;
+      const last = shared.has(a.id) ? group.at(-1) : i;
+      const arrow = (label, text, delta, disabled) => h('button', { type: 'button', class: 'btn-ghost icon-btn', 'aria-label': label, disabled, onclick: () => move(a.id, delta) }, text);
+      return h('li', { class: a.active ? '' : 'inactive' },
+        swatch(a),
+        h('span', { class: 'acc-list-name' }, a.name, a.active ? '' : ' (hidden)', shared.has(a.id) ? h('span', { class: 'muted small' }, ' · place set on this device') : ''),
+        arrow('Move up', '▲', -1, first === 0),
+        arrow('Move down', '▼', 1, last === l.accounts.length - 1),
+        h('button', { type: 'button', class: 'btn-ghost', onclick: () => openAccountDialog(a.id) }, 'Edit'));
+    }));
 
   const viewChoice = h('div', { class: 'seg' },
     [['auto', 'Auto'], ['list', 'List'], ['grid', 'Grid']].map(([v, label]) => h('button', {
@@ -4211,6 +4368,7 @@ function renderSettings() {
           if (jointSync) await jointSync.disconnect();
           jointSync = null;
           state.jointSettings = { enabled: false };
+          state.jointSynced = false;
           await saveJointSettings(state.jointSettings);
           await removeJointData();
           state.joint = null;
@@ -4308,14 +4466,13 @@ function jointSection() {
     loadJointLedger().then((l) => { remove.hidden = !l; }).catch(() => {});
     return h('section', { class: 'settings-section joint-section' },
       h('h3', {}, peopleIcon(16), ' Joint account'),
-      h('p', { class: 'muted small' }, `Your joint account with Alison, in its own Drive file (${where}), kept apart from your own data. Off on this device.`),
+      h('p', { class: 'muted small' }, `Your joint account, in its own Drive file (${where}), kept apart from your own data. Off on this device.`),
       h('button', { type: 'button', class: 'btn-secondary', onclick: turnJointOn }, 'Turn on'),
       remove);
   }
   const st = jointSync?.getState();
-  const account = state.joint?.accounts[0] ?? null;
   const head = h('h3', {}, peopleIcon(16), ' Joint account');
-  if (!account) {
+  if (!state.joint?.accounts.length) {
     if (!st?.lastSyncAt) {
       return h('section', { class: 'settings-section joint-section' }, head,
         h('p', { class: 'small warn' }, 'On, but Drive hasn’t been reached yet, so it isn’t known whether the joint file already exists. Tap the cloud button at the top (or Sync now) to try again.'),
@@ -4327,6 +4484,8 @@ function jointSection() {
   }
   return h('section', { class: 'settings-section joint-section' }, head,
     h('p', { class: 'small' }, `On · file: ${where}`),
+    jointNameForm(),
+    linkOffer(),
     h('p', { class: 'muted small', id: 'jointStatusLine' }, jointStatusText()),
     st?.backupError
       ? h('p', { class: 'warn small' }, `Last joint backup didn’t work: ${st.backupError}. It tries again with the next change.`)
@@ -4335,6 +4494,101 @@ function jointSection() {
       h('button', { type: 'button', class: 'btn-secondary', onclick: () => openBackupsDialog(jointSync) }, 'Joint backups…'),
       h('button', { type: 'button', class: 'btn-secondary', onclick: () => doExport(false, 'joint') }, 'Download joint export'),
       h('button', { type: 'button', class: 'btn-ghost', onclick: turnJointOff }, 'Turn off on this device')));
+}
+
+/** v0.16.0: your name, as the other person sees it beside your payments. */
+function jointNameForm() {
+  const { person } = linkCtx();
+  const names = peopleNames(state.joint);
+  const others = Object.entries(names).filter(([id]) => id !== person).map(([, n]) => n);
+  const name = h('input', { type: 'text', autocomplete: 'off', maxlength: '30', value: names[person] ?? '', placeholder: 'e.g. your first name' });
+  return h('form', {
+    class: 'joint-name',
+    onsubmit: (e) => {
+      e.preventDefault();
+      const next = attempt(() => setPersonName(state.ledger, linkCtx(), name.value));
+      if (next) commit(next).then(() => { renderSettings(); toast('Name saved'); });
+    },
+  },
+  h('label', { class: 'field' }, h('span', {}, 'Your name on the joint account'),
+    h('span', { class: 'joint-name-row' }, name, h('button', { type: 'submit', class: 'btn-secondary' }, 'Save'))),
+  h('p', { class: 'muted small' }, `The other person sees your payments as “from ${names[person] ?? 'your name'}”.${others.length ? ` Also here: ${others.join(', ')}.` : ''}`));
+}
+
+/** v0.16.0: what could still be linked, leaving out pairs already turned down. */
+function linkables() {
+  const ctx = { ...linkCtx(), skip: state.linkSkips };
+  return { pairs: linkCandidates(state.ledger, ctx), items: itemCandidates(state.ledger, ctx) };
+}
+function linkOffer() {
+  const { pairs, items } = linkables();
+  if (!pairs.length && !items.length) return null;
+  const n = (k, one, many) => (k ? [`${k} ${k === 1 ? one : many}`] : []);
+  return h('div', { class: 'linked link-offer' },
+    h('p', {}, `${[...n(pairs.length, 'transfer', 'transfers'), ...n(items.length, 'recurring payment', 'recurring payments')].join(' and ')} typed in as separate entries could be linked.`),
+    h('button', { type: 'button', class: 'btn-secondary', onclick: openLinkDialog }, 'Link transfers…'));
+}
+
+/** v0.16.0 "Link transfers": pair up halves typed separately, one at a time, then the recurring payment itself. */
+function openLinkDialog() {
+  renderLinkDialog();
+  openDialog($('linkDialog'));
+}
+function renderLinkDialog() {
+  const dlg = $('linkDialog');
+  const { pairs, items } = linkables();
+  const done = () => { renderLinkDialog(); if (isOpen('settingsDialog')) renderSettings(); };
+  const save = async (fn, message) => { if (await saveLinkChange(attempt(fn), message)) done(); };
+  const skip = (key) => { state.linkSkips.add(key); writePref('linkSkips', [...state.linkSkips].join(',')); done(); };
+  const line = (t) => h('div', { class: 'link-half' }, swatch(accountById(t.accountId)),
+    h('span', { class: 'link-half-main' }, h('span', {}, t.description || '(no description)'), h('span', { class: 'muted small' }, `${accountName(t.accountId)} · ${longDate(t.date)}${isReconciled(t) ? ' · ✓ ticked' : ''}`)),
+    h('strong', {}, formatPence(t.amount)));
+  const pairCard = ({ p, j }) => {
+    const use = (label, primary, follow) => h('button', { type: 'button', class: `${primary ? 'btn-primary' : 'btn-secondary'} btn-small`,
+      onclick: () => save(() => linkEntries(state.ledger, p.id, j.id, follow, linkCtx()), 'Linked') }, label);
+    const [useJoint, useOwn] = figureChoices(p, j);
+    return h('li', { class: 'link-card' }, line(p), line(j),
+      h('div', { class: 'btn-row' },
+        inStep(p, j) ? use('Link these', true, 'joint') : [use(useJoint, true, 'joint'), use(useOwn, false, 'personal')],
+        h('button', { type: 'button', class: 'btn-ghost btn-small', onclick: () => skip(`${p.id}|${j.id}`) }, 'Not a pair')));
+  };
+  const itemCard = ({ item, jointAccountId, matches }) => {
+    const words = h('input', { type: 'text', autocomplete: 'off', value: item.description });
+    const match = matches.length ? h('select', {},
+      matches.map((m) => h('option', { value: m.id }, `Same as “${m.description}” (${formatPence(m.amount)}, ${describeRule(m)})`)),
+      h('option', { value: '' }, 'None of these — add mine to the joint account')) : null;
+    const share = async () => {
+      const kept = matches.find((m) => m.id === match?.value) ?? null;
+      const ctx = linkCtx();
+      const months = kept ? oneSidedMonths(state.ledger, item, kept, ctx) : [];
+      const text = kept
+        ? `“${kept.description}” stays, at ${formatPence(kept.amount)}, and now also shows on ${accountName(item.accountId)}. Your separate “${item.description}” ends. Entries already confirmed stay.`
+          + (months.length ? `\n\nConfirmed on one side only, so the other half will be added: ${months.map((t) => `${periodLabel(t.scheduledPeriod)} (${formatPence(t.amount)} on ${accountName(jointIds().has(t.accountId) ? item.accountId : kept.accountId)})`).join(', ')}.` : '')
+        : `“${item.description}” becomes a transfer from ${accountName(item.accountId)} to ${accountName(jointAccountId)}, and shows ahead of time on both. Months already confirmed stay as they are.`;
+      if (!(await confirmBox(text, { title: 'Share this recurring payment?', okLabel: 'Share it' }))) return;
+      save(() => shareItem(state.ledger, item.id, { jointItemId: kept?.id ?? null, jointAccountId, description: words.value }, ctx), 'Recurring payment shared');
+    };
+    return h('li', { class: 'link-card' },
+      h('div', { class: 'link-half' }, swatch(accountById(item.accountId)),
+        h('span', { class: 'link-half-main' }, h('span', {}, `↻ ${item.description}`), h('span', { class: 'muted small' }, `${accountName(item.accountId)} → ${accountName(jointAccountId)} · ${describeRule(item)}`)),
+        h('strong', {}, formatPence(item.amount))),
+      match ? h('label', { class: 'field' }, h('span', {}, 'On the joint account this is'), match) : null,
+      h('label', { class: 'field' }, h('span', {}, 'Description, for both of you'), words),
+      h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn-primary btn-small', onclick: share }, 'Share it'),
+        h('button', { type: 'button', class: 'btn-ghost btn-small', onclick: () => skip(item.id) }, 'Leave it as it is')));
+  };
+  dlg.replaceChildren(h('div', { class: 'sheet-body' },
+    h('header', { class: 'sheet-head' }, h('h2', {}, peopleIcon(18), ' Link transfers'),
+      h('button', { type: 'button', class: 'btn-ghost icon-btn', 'aria-label': 'Close', onclick: () => dlg.close() }, '✕')),
+    !state.jointSynced ? h('p', { class: 'linked' }, 'Sync first (the cloud button at the top), so this starts from the latest joint account.')
+      : pairs.length ? [
+        h('p', { class: 'muted small' }, 'These look like two halves of the same transfer. Check each one: nothing is linked until you say so.'),
+        h('ul', { class: 'link-list' }, pairs.map(pairCard)),
+        items.length ? h('p', { class: 'muted small' }, 'Your recurring payment comes next, once these are done.') : null]
+        : items.length ? [
+          h('p', { class: 'muted small' }, 'A shared recurring payment is one item you both see, so the joint account’s forecast is right on both your phones.'),
+          h('ul', { class: 'link-list' }, items.map(itemCard))]
+          : h('p', { class: 'muted' }, 'Nothing left to link.')));
 }
 
 /** First time only: the joint file is empty — give the account its opening balance. */
@@ -4372,7 +4626,7 @@ function turnJointOn() {
     if (!token) { toast(auth.lastAuthError?.() ?? 'Google sign-in didn’t complete', 'error'); return; }
     try {
       const [saved, savedSync] = await Promise.all([loadJointLedger(), loadJointSyncState()]);
-      state.jointSettings = { enabled: true };
+      state.jointSettings = { ...state.jointSettings, enabled: true };
       await saveJointSettings(state.jointSettings);
       state.joint = saved ?? emptyJointLedger();
       recombine();
@@ -4397,7 +4651,8 @@ async function turnJointOff() {
   const dirty = jointSync?.getState().dirty;
   if (!(await confirmBox('It disappears from this device and stops syncing here. Your own accounts aren’t affected. The Drive file stays as it is, and this device keeps its copy so turning it back on is quick.'
     + (dirty ? '\n\nThis device has joint changes that haven’t reached Drive yet — they’ll go when you turn it back on.' : ''), { title: 'Turn the joint account off on this device?', okLabel: 'Turn off' }))) return;
-  state.jointSettings = { enabled: false };
+  state.jointSettings = { ...state.jointSettings, enabled: false };
+  state.jointSynced = false;
   await saveJointSettings(state.jointSettings);
   jointSync = null;
   state.joint = null;
