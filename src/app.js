@@ -78,7 +78,7 @@ import { iosInstallState, hintBannerDue } from './lib/install-hint.js';
 import { monthDays, sparklineSvg } from './lib/sparkline.js';
 import { nextPayday, daysUntil, leftUntilPayday, spentThisMonth, spendComparison, comingUp, allWarnings } from './lib/month-card.js';
 
-export const APP_VERSION = '0.15.33';
+export const APP_VERSION = '0.15.34';
 
 const state = {
   // v0.14: `ledger` is what every screen draws from. With the joint account
@@ -232,6 +232,8 @@ function toast(message, kind = 'ok') {
  */
 let msgQueue = Promise.resolve();
 function messageBox(message, { title = '', okLabel = 'OK', cancelLabel = 'Cancel', danger = false, extra = null } = {}) {
+  let gone; // v0.15.34: settles once this box's own 'close' event has arrived
+  const closed = new Promise((resolve) => { gone = resolve; });
   const show = () => new Promise((resolve) => {
     const dlg = $('msgDialog');
     let settled = false;
@@ -241,7 +243,7 @@ function messageBox(message, { title = '', okLabel = 'OK', cancelLabel = 'Cancel
     const ok = h('button', { type: 'button', class: `${danger ? 'btn-primary msg-danger' : extra ? 'btn-secondary' : 'btn-primary'} msg-ok`, onclick: () => { done(true); dlg.close(); } }, okLabel);
     const cancel = cancelLabel ? h('button', { type: 'button', class: 'btn-secondary', onclick: () => { done(false); dlg.close(); } }, cancelLabel) : null;
     extra?.button.addEventListener('click', () => { const v = extra.value(); if (v !== null) { done(v); dlg.close(); } });
-    dlg.addEventListener('close', () => done(!cancelLabel), { once: true }); // Escape / tap outside: false for a question, true for a plain notice
+    dlg.addEventListener('close', () => { done(!cancelLabel); gone(); }, { once: true }); // Escape / tap outside: false for a question, true for a plain notice
     dlg.replaceChildren(h('div', { class: 'sheet-body msg-body', role: 'alertdialog', 'aria-labelledby': 'msgTitle', 'aria-describedby': 'msgText' },
       title ? h('h2', { id: 'msgTitle', class: 'msg-title' }, title) : null,
       h('div', { id: 'msgText', class: 'msg-text' }, message.split(/\n{2,}/).map((para) => h('p', {}, para))),
@@ -251,7 +253,9 @@ function messageBox(message, { title = '', okLabel = 'OK', cancelLabel = 'Cancel
     (danger && cancel ? cancel : extra && !extra.button.disabled ? extra.button : ok).focus(); // a destructive question starts on the safe button
   });
   const p = msgQueue.then(show);
-  msgQueue = p.catch(() => {});
+  // The answer is given in the click, but 'close' arrives a moment later. The next box waits for it: shown
+  // sooner, it took the last box's 'close' as its own and counted as "Go back" (a delete, then the overdraft warning).
+  msgQueue = p.then(() => closed, () => {});
   return p;
 }
 const confirmBox = (message, opts) => messageBox(message, { cancelLabel: 'Cancel', ...opts });
