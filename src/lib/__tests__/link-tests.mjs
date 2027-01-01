@@ -388,6 +388,30 @@ test('offers pairs within £5 and 7 days, closest first, each entry once; joint 
   const c = linkCandidates(s.alison.view, s.alison.ctx);
   assert.deepEqual(c.map(({ p, j }) => [p.date, j.date]), [['2026-11-03', '2026-11-10'], ['2026-12-03', '2026-12-04']]);
 });
+test('card spending is never offered, and a pair said no to stays away', () => {
+  const s = couple();
+  s.wayne.do((l) => addAccount(l, { name: 'Card', type: 'credit', institution: 'other', openingBalance: 0, openingDate: '2026-10-01' }).ledger);
+  const card = s.wayne.personal.accounts.at(-1);
+  s.wayne.do(plain(card, { amount: 3996, date: '2026-11-02', description: 'Petrol' }));
+  s.wayne.do(plain(s.jAcc, { direction: 'credit', amount: 4100, date: '2026-11-05', description: 'From Ali' }));
+  assert.equal(linkCandidates(s.wayne.view, s.wayne.ctx).length, 0);
+  s.wayne.do(plain(s.wAcc, { amount: 4100, date: '2026-11-05' }));
+  const [{ p, j }] = linkCandidates(s.wayne.view, s.wayne.ctx);
+  assert.equal(linkCandidates(s.wayne.view, { ...s.wayne.ctx, skip: new Set([`${p.id}|${j.id}`]) }).length, 0);
+});
+test('a yearly payment that once went through the joint account isn’t offered for sharing; a declined item isn’t either', () => {
+  for (const [everyMonths, offered] of [[12, 0], [1, 1]]) {
+    const s = couple();
+    s.wayne.do((l) => addRecurring(l, monthly({ kind: 'out', accountId: s.wAcc.id, startDate: '2026-12-01', everyMonths, description: 'Birthday' })).ledger);
+    const { id } = recurringItems(s.wayne.personal)[0];
+    s.wayne.do((l) => confirmOccurrence(l, id, '2026-12', { date: '2026-12-05', amount: 50000 }));
+    s.wayne.do(plain(s.jAcc, { direction: 'credit', amount: 50000, date: '2026-12-05' }));
+    const [{ p, j }] = linkCandidates(s.wayne.view, s.wayne.ctx);
+    s.wayne.do((l, c) => linkEntries(l, p.id, j.id, 'joint', c));
+    assert.equal(itemCandidates(s.wayne.view, s.wayne.ctx).length, offered);
+    assert.equal(itemCandidates(s.wayne.view, { ...s.wayne.ctx, skip: new Set([id]) }).length, 0);
+  }
+});
 test('linking: both take the chosen figure and keep their own words', () => {
   const s = couple();
   s.alison.do(plain(s.aAcc, {}));

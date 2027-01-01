@@ -383,10 +383,12 @@ const dayNo = (iso) => Date.parse(`${iso}T00:00:00Z`) / 86400000;
 /**
  * Entries typed separately that look like two halves of one transfer, each used
  * once, closest first. Money out of a joint account is matched only to the
- * penny: any bill might otherwise resemble some unrelated money in.
+ * penny: any bill might otherwise resemble some unrelated money in. Spending on
+ * a credit card is never a payment to the joint account. `skip` holds the pairs
+ * ("pId|jId") and recurring items (id) this person has said no to.
  * @returns {{ p: object, j: object }[]} oldest first
  */
-export function linkCandidates(ledger, { jointIds, person }) {
+export function linkCandidates(ledger, { jointIds, person, skip = new Set() }) {
   const free = (t) => t.kind === 'transaction' && !t.link && !t.transferId && !t.isProjected && !t.ringFenceOf && !t.ticketId;
   const items = new Map(ledger.scheduledItems.filter((r) => r.recordType === 'recurring').map((r) => [r.id, r]));
   const theirs = (t) => { const l = items.get(t.scheduledItemId)?.link; return Boolean(l && l.person !== person); };
@@ -396,7 +398,8 @@ export function linkCandidates(ledger, { jointIds, person }) {
   const all = [];
   for (const j of shared) {
     for (const p of own) {
-      if (p.direction === j.direction || (p.direction === 'debit' && types.get(p.accountId) === 'loan')) continue;
+      if (p.direction === j.direction || (p.direction === 'debit' && ['loan', 'credit'].includes(types.get(p.accountId)))) continue;
+      if (skip.has(`${p.id}|${j.id}`)) continue;
       const pence = Math.abs(p.amount - j.amount);
       const days = Math.abs(dayNo(p.date) - dayNo(j.date));
       if (pence > (j.direction === 'credit' ? LINK_LEEWAY_PENCE : 0) || days > LINK_LEEWAY_DAYS) continue;
@@ -425,21 +428,23 @@ export function linkEntries(ledger, pId, jId, follow, { person }) {
 /**
  * This person's own recurring payments that really go to a joint account: a
  * confirmed entry is linked to one, or looks like it should be. Each with the
- * joint file's own unlinked items it could be joined to.
+ * joint file's own unlinked items it could be joined to. With no such item, a
+ * yearly payment isn't offered: one birthday paid through the joint account
+ * doesn't make it a regular contribution.
  * @returns {{ item: object, jointAccountId: string, matches: object[] }[]}
  */
-export function itemCandidates(ledger, { jointIds, person }) {
-  const pairs = linkCandidates(ledger, { jointIds, person });
+export function itemCandidates(ledger, { jointIds, person, skip = new Set() }) {
+  const pairs = linkCandidates(ledger, { jointIds, person, skip });
   const items = ledger.scheduledItems.filter((r) => r.recordType === 'recurring');
   const unlinked = items.filter((r) => jointIds.has(r.accountId) && r.kind === 'in' && !r.link);
   const out = [];
   for (const item of items) {
-    if (item.kind !== 'out' || jointIds.has(item.accountId)) continue;
+    if (item.kind !== 'out' || jointIds.has(item.accountId) || skip.has(item.id)) continue;
     const entry = ledger.transactions.filter((t) => t.scheduledItemId === item.id && isPersonalHalf(t)).at(-1);
     const close = pairs.filter(({ p }) => p.scheduledItemId === item.id).at(-1);
     const matches = unlinked.filter((r) => Math.abs(r.amount - item.amount) <= LINK_LEEWAY_PENCE);
     const jointAccountId = entry?.link.accountId ?? close?.j.accountId ?? matches[0]?.accountId;
-    if (!jointAccountId) continue;
+    if (!jointAccountId || (!matches.length && item.everyMonths >= 12)) continue;
     // the joint item whose months these entries were paired with comes first
     const partner = entry && halfOf(ledger, entry.link.id, 'joint')?.scheduledItemId;
     const likely = partner ?? close?.j.scheduledItemId;

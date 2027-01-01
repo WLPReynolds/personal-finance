@@ -16,6 +16,7 @@ manually via the GitHub web UI, zero npm dependencies.
   both people. Only its owner sees which of their accounts it comes from, and only its owner can change that.
 - **Settings > Joint account**: your name on the joint account, and **Link transfers**, which pairs up
   entries and recurring items made before this version. Nothing is linked until you say so.
+  Anything you say no to stays away (kept per device).
 - The joint account can be moved with ▲▼ in the accounts list. The position is kept per device.
 - Linked payments don't count in "Spent this month" but still show in "Next 7 days". "For sad bank" leaves the
   joint account out.

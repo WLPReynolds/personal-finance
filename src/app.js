@@ -95,7 +95,7 @@ const state = {
   jointSettings: { enabled: false }, // this device's switch, and v0.16.0 where the joint accounts sit: { enabled, after } (never synced)
   jointSynced: false, // v0.16.0: the joint file has synced since the app opened
   seenHalves: new Set(), // v0.16.0: ids of this person's linked halves held since the app opened (links.js settleLinks)
-  linkSkips: new Set(), // v0.16.0: pairs answered "Not a pair" in Link transfers, until the app is reopened
+  linkSkips: new Set(readPref('linkSkips', '').split(',').filter(Boolean)), // v0.16.0: answered "Not a pair" or "Leave it" in Link transfers (ids only, per device)
   meta: {},
   activeAccountId: null,
   viewMode: readPref('viewMode', 'auto'), // 'auto' | 'list' | 'grid'
@@ -4517,9 +4517,8 @@ function jointNameForm() {
 
 /** v0.16.0: what could still be linked, leaving out pairs already turned down. */
 function linkables() {
-  const ctx = linkCtx();
-  const pairs = linkCandidates(state.ledger, ctx).filter(({ p, j }) => !state.linkSkips.has(`${p.id}|${j.id}`));
-  return { pairs, items: itemCandidates(state.ledger, ctx) };
+  const ctx = { ...linkCtx(), skip: state.linkSkips };
+  return { pairs: linkCandidates(state.ledger, ctx), items: itemCandidates(state.ledger, ctx) };
 }
 function linkOffer() {
   const { pairs, items } = linkables();
@@ -4540,6 +4539,7 @@ function renderLinkDialog() {
   const { pairs, items } = linkables();
   const done = () => { renderLinkDialog(); if (isOpen('settingsDialog')) renderSettings(); };
   const save = async (fn, message) => { if (await saveLinkChange(attempt(fn), message)) done(); };
+  const skip = (key) => { state.linkSkips.add(key); writePref('linkSkips', [...state.linkSkips].join(',')); done(); };
   const line = (t) => h('div', { class: 'link-half' }, swatch(accountById(t.accountId)),
     h('span', { class: 'link-half-main' }, h('span', {}, t.description || '(no description)'), h('span', { class: 'muted small' }, `${accountName(t.accountId)} · ${longDate(t.date)}${isReconciled(t) ? ' · ✓ ticked' : ''}`)),
     h('strong', {}, formatPence(t.amount)));
@@ -4550,7 +4550,7 @@ function renderLinkDialog() {
     return h('li', { class: 'link-card' }, line(p), line(j),
       h('div', { class: 'btn-row' },
         inStep(p, j) ? use('Link these', true, 'joint') : [use(useJoint, true, 'joint'), use(useOwn, false, 'personal')],
-        h('button', { type: 'button', class: 'btn-ghost btn-small', onclick: () => { state.linkSkips.add(`${p.id}|${j.id}`); done(); } }, 'Not a pair')));
+        h('button', { type: 'button', class: 'btn-ghost btn-small', onclick: () => skip(`${p.id}|${j.id}`) }, 'Not a pair')));
   };
   const itemCard = ({ item, jointAccountId, matches }) => {
     const words = h('input', { type: 'text', autocomplete: 'off', value: item.description });
@@ -4574,7 +4574,8 @@ function renderLinkDialog() {
         h('strong', {}, formatPence(item.amount))),
       match ? h('label', { class: 'field' }, h('span', {}, 'On the joint account this is'), match) : null,
       h('label', { class: 'field' }, h('span', {}, 'Description, for both of you'), words),
-      h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn-primary btn-small', onclick: share }, 'Share it')));
+      h('div', { class: 'btn-row' }, h('button', { type: 'button', class: 'btn-primary btn-small', onclick: share }, 'Share it'),
+        h('button', { type: 'button', class: 'btn-ghost btn-small', onclick: () => skip(item.id) }, 'Leave it as it is')));
   };
   dlg.replaceChildren(h('div', { class: 'sheet-body' },
     h('header', { class: 'sheet-head' }, h('h2', {}, peopleIcon(18), ' Link transfers'),
