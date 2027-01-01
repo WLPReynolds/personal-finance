@@ -74,6 +74,8 @@ export function createSyncEngine({ auth, drive, store, folderName = DRIVE_FOLDER
       location: `${folderName}/${fileName}`,
       lastBackupAt: ss.lastBackupAt ?? null,
       backupError: ss.backupError ?? null,
+      sharedIn: ss.sharedIn ?? null, // v0.16.2: { ownerName } when the file is kept in someone else's Drive
+      fileId: ss.fileId ?? null,
     };
   }
 
@@ -123,11 +125,31 @@ export function createSyncEngine({ auth, drive, store, folderName = DRIVE_FOLDER
     inFlight = (async () => {
       const token = await tokenPromise;
       if (!token) { setStatus(ss.enabled ? 'needs-tap' : 'off', "Google sign-in didn't complete"); return { status: 'needs-tap' }; }
-      await persist({ enabled: true, baseLedger: null, baseVersion: null, fileId: null });
+      await persist({ enabled: true, baseLedger: null, baseVersion: null, fileId: null, sharedIn: null });
       try {
         const email = await drive.whoAmI(token);
         if (email) { await persist({ email }); auth.setLoginHint(email); }
       } catch { /* only used to skip the account picker next time */ }
+      return run(Promise.resolve(token));
+    })().finally(() => { inFlight = null; });
+    return inFlight;
+  }
+
+  /**
+   * v0.16.2: sync with a file kept in SOMEONE ELSE'S Drive, which the person has
+   * just picked (lib/picker.js). From then on this device goes straight to that
+   * file by its id. It never looks for a folder and never creates a file, so it
+   * can't end up with a separate, empty copy. Picking the same file again (after
+   * it was unshared and shared again) carries on from the last sync.
+   */
+  async function join(token, { fileId, ownerName = null }) {
+    if (inFlight) await inFlight.catch(() => null);
+    inFlight = (async () => {
+      const again = Boolean(ss.sharedIn && ss.fileId === fileId);
+      await persist(again ? { enabled: true, sharedIn: { ownerName } } : {
+        enabled: true, sharedIn: { ownerName }, fileId, folderId: null,
+        baseLedger: null, baseVersion: null, baseHistory: null, lastWriteId: null, pushedFrom: null, lastSyncAt: null,
+      });
       return run(Promise.resolve(token));
     })().finally(() => { inFlight = null; });
     return inFlight;
@@ -169,10 +191,17 @@ export function createSyncEngine({ auth, drive, store, folderName = DRIVE_FOLDER
   async function syncOnce(token) {
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
       // 1. Locate the folder and file (cached ids are verified, not trusted)
-      let folderId = ss.folderId && (await drive.folderExists(token, ss.folderId)) ? ss.folderId : null;
-      if (!folderId) folderId = await drive.findOrCreateFolder(token, folderName);
-      let meta = ss.fileId ? await drive.getMeta(token, ss.fileId) : null;
-      if (!meta) meta = await drive.findFile(token, folderId, fileName);
+      let folderId = null;
+      let meta;
+      if (ss.sharedIn) { // v0.16.2: in someone else's Drive: this file or nothing
+        meta = await drive.getMeta(token, ss.fileId);
+        if (!meta) throw new Error(`Can’t reach the shared file. Ask ${ss.sharedIn.ownerName ?? 'the person whose Drive it’s kept in'} to check it’s still shared with you`);
+      } else {
+        folderId = ss.folderId && (await drive.folderExists(token, ss.folderId)) ? ss.folderId : null;
+        if (!folderId) folderId = await drive.findOrCreateFolder(token, folderName);
+        meta = ss.fileId ? await drive.getMeta(token, ss.fileId) : null;
+        if (!meta) meta = await drive.findFile(token, folderId, fileName);
+      }
 
       const local = store.getLocal();
       const localFp = fingerprint(local);
@@ -275,6 +304,7 @@ export function createSyncEngine({ auth, drive, store, folderName = DRIVE_FOLDER
    * next save — except an expired sign-in, which the sync handles as usual.
    */
   async function dailyBackup(token, fileId, folderId) {
+    if (ss.sharedIn) return; // v0.16.2: the folder isn't shared, only the file. Its owner's devices make the backups
     const today = localDay(now());
     if (ss.lastBackupDay === today) return;
     try {
@@ -315,6 +345,7 @@ export function createSyncEngine({ auth, drive, store, folderName = DRIVE_FOLDER
    */
   function listBackups() {
     if (!ss.enabled) return Promise.reject(new Error('Turn on Drive sync first'));
+    if (ss.sharedIn) return Promise.reject(new Error('The backups are in the Google Drive where the file is kept'));
     const tokenPromise = auth.getToken({ interactive: true });
     return withToken(tokenPromise, async (token) => {
       const files = await drive.listFiles(token, await backupFolder(token, null));
@@ -337,6 +368,7 @@ export function createSyncEngine({ auth, drive, store, folderName = DRIVE_FOLDER
    */
   async function restoreBackup(ledger) {
     if (!ss.enabled) return { status: 'blocked', reason: 'Drive sync is off' };
+    if (ss.sharedIn) return { status: 'blocked', reason: 'Backups are put back on a device of the person whose Drive the file is kept in' };
     if (inFlight) await inFlight.catch(() => null);
     const first = await sync({ interactive: false });
     if (first.status === 'conflicts') return { status: 'blocked', reason: 'Sort out the sync clash first, then restore.' };
@@ -417,6 +449,7 @@ export function createSyncEngine({ auth, drive, store, folderName = DRIVE_FOLDER
     withSyncToken,
     sync,
     connect,
+    join,
     disconnect,
     resolveConflicts,
     listBackups,

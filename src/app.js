@@ -14,7 +14,7 @@ import {
 import {
   createVault, unlockVault, changePassphrase, passphraseProblem, isVaultHeader, AUTO_LOCK_CHOICES, DEFAULT_AUTO_LOCK, MIN_PASSPHRASE_LENGTH,
 } from './lib/vault.js';
-import { googleAuth } from './google-auth.js';
+import { googleAuth, GOOGLE_CLIENT_ID, GOOGLE_SCOPE } from './google-auth.js';
 import { googleDrive } from './drive.js';
 import { createSyncEngine } from './lib/sync-engine.js';
 import { shareTokenRequests } from './lib/shared-auth.js';
@@ -31,6 +31,7 @@ import { archiveLinks, linkDecisions, setArchiveLinks } from './lib/finder.js';
 import {
   JOINT_FOLDER_NAME, JOINT_FILE_NAME, emptyJointLedger, isJointLedger, addJointAccount, combineLedgers, splitLedger, moveInDisplay,
 } from './lib/joint.js';
+import { pickerUrl, isPickerReturn, readPickerReturn, joinProblem } from './lib/picker.js';
 import {
   personIdOf, peopleNames, setPersonName, linkAcross, settleLinks, linkInfo, matchHalves, addMissingHalf, deleteHalf, isCrossTransfer,
   linkCandidates, linkEntries, itemCandidates, shareItem, oneSidedMonths, inStep,
@@ -82,7 +83,7 @@ import { iosInstallState, hintBannerDue } from './lib/install-hint.js';
 import { monthDays, sparklineSvg } from './lib/sparkline.js';
 import { nextPayday, daysUntil, leftUntilPayday, spentThisMonth, spendComparison, comingUp, allWarnings } from './lib/month-card.js';
 
-export const APP_VERSION = '0.16.1';
+export const APP_VERSION = '0.16.2';
 
 const state = {
   // v0.14: `ledger` is what every screen draws from. With the joint account
@@ -4082,7 +4083,7 @@ function openAccountDialog(accountId) {
     h('button', { type: 'button', class: 'btn-ghost icon-btn', 'aria-label': 'Close', onclick: () => dlg.close() }, '✕')),
   h('label', { class: 'field' }, h('span', {}, 'Name'), name),
   isJoint
-    ? h('p', { class: 'muted small' }, `Your joint account. Kept in its own Drive file (My Drive/${JOINT_FOLDER_NAME}/${JOINT_FILE_NAME}), apart from your own accounts.`)
+    ? h('p', { class: 'muted small' }, `Your joint account. ${jointWhere()}, in its own file, apart from your own accounts.`)
     : h('div', { class: 'field-pair' },
         h('label', { class: 'field' }, h('span', {}, 'Type'), type),
         h('label', { class: 'field' }, h('span', {}, 'Colour (bank)'), inst)),
@@ -4445,6 +4446,13 @@ function settingsIcon(name) {
 
 // ------------------------------------------------------------------ v0.14 joint account switch
 
+/** v0.16.2: where the joint file is, by place and never by role. Each device knows its own side. */
+function jointWhere() {
+  const shared = jointSync?.getState().sharedIn;
+  if (!shared) return 'Kept in your Google Drive';
+  return shared.ownerName ? `Kept in ${shared.ownerName}’s Google Drive` : 'Kept in the other person’s Google Drive';
+}
+
 /**
  * ⚙ Joint account: off by default on every device. Turning it on signs in
  * (from the tap), finds My Drive/Finance Joint/joint.json or makes it, and —
@@ -4463,11 +4471,20 @@ function jointSection() {
           toast('Joint data removed from this device');
         },
       }, 'Remove joint data from this device'));
-    loadJointLedger().then((l) => { remove.hidden = !l; }).catch(() => {});
+    // v0.16.2: the first time, set one up or join one. On here before: just back on (the same button, which carries on from its copy).
+    const choice = h('div', { class: 'joint-choice' },
+      h('button', { type: 'button', class: 'btn-secondary joint-on', onclick: turnJointOn }, 'Set up a new joint account'),
+      h('p', { class: 'muted small' }, `It’s kept in your Google Drive (${where}). If you’ve already set it up on another of your devices, this finds it.`),
+      h('button', { type: 'button', class: 'btn-secondary joint-join', onclick: openJoinDialog }, 'Join one that’s been shared with you'),
+      h('p', { class: 'muted small' }, 'For when the other person has already set it up. You both see and change the same joint account.'));
+    loadJointLedger().then((saved) => {
+      remove.hidden = !saved;
+      if (saved?.accounts.length) choice.replaceChildren(h('button', { type: 'button', class: 'btn-secondary joint-on', onclick: turnJointOn }, 'Turn on'));
+    }).catch(() => {});
     return h('section', { class: 'settings-section joint-section' },
       h('h3', {}, peopleIcon(16), ' Joint account'),
-      h('p', { class: 'muted small' }, `Your joint account, in its own Drive file (${where}), kept apart from your own data. Off on this device.`),
-      h('button', { type: 'button', class: 'btn-secondary', onclick: turnJointOn }, 'Turn on'),
+      h('p', { class: 'muted small' }, 'A joint account has its own file, kept apart from your own data. Off on this device.'),
+      choice,
       remove);
   }
   const st = jointSync?.getState();
@@ -4475,23 +4492,27 @@ function jointSection() {
   if (!state.joint?.accounts.length) {
     if (!st?.lastSyncAt) {
       return h('section', { class: 'settings-section joint-section' }, head,
-        h('p', { class: 'small warn' }, 'On, but Drive hasn’t been reached yet, so it isn’t known whether the joint file already exists. Tap the cloud button at the top (or Sync now) to try again.'),
+        h('p', { class: 'small warn' }, st?.sharedIn ? 'On, but the shared joint account hasn’t been reached yet. Tap the cloud button at the top to try again.'
+          : 'On, but Drive hasn’t been reached yet, so it isn’t known whether the joint file already exists. Tap the cloud button at the top (or Sync now) to try again.'),
         h('p', { class: 'muted small', id: 'jointStatusLine' }, jointStatusText()),
         h('button', { type: 'button', class: 'btn-ghost btn-small', onclick: turnJointOff }, 'Turn off'));
     }
     return h('section', { class: 'settings-section joint-section' }, head, jointSetupForm(),
       h('button', { type: 'button', class: 'btn-ghost btn-small', onclick: turnJointOff }, 'Turn off'));
   }
+  const shared = st?.sharedIn ?? null; // v0.16.2: in the other person's Drive, and so are its backups
   return h('section', { class: 'settings-section joint-section' }, head,
-    h('p', { class: 'small' }, `On · file: ${where}`),
+    h('p', { class: 'small joint-where' }, `On · ${jointWhere()}${shared ? '' : ` (${where})`}`),
+    shared && st.status === 'error' ? h('button', { type: 'button', class: 'btn-secondary', onclick: openJoinDialog }, 'Choose the shared file again…') : null,
+    shared ? null : h('button', { type: 'button', class: 'btn-secondary joint-share', onclick: openShareDialog }, 'Share it with the other person…'),
     jointNameForm(),
     linkOffer(),
     h('p', { class: 'muted small', id: 'jointStatusLine' }, jointStatusText()),
-    st?.backupError
+    shared ? h('p', { class: 'muted small' }, 'Its backups are made by the devices of the person whose Drive it’s kept in, and stay there.') : st?.backupError
       ? h('p', { class: 'warn small' }, `Last joint backup didn’t work: ${st.backupError}. It tries again with the next change.`)
       : h('p', { class: 'muted small' }, `Its own backups in My Drive/${JOINT_FOLDER_NAME}/backups (same rules as yours). Last: ${when(st?.lastBackupAt)}${st?.lastBackupAt ? '' : ' — the first is made with the next change'}.`),
     h('div', { class: 'btn-row' },
-      h('button', { type: 'button', class: 'btn-secondary', onclick: () => openBackupsDialog(jointSync) }, 'Joint backups…'),
+      shared ? null : h('button', { type: 'button', class: 'btn-secondary', onclick: () => openBackupsDialog(jointSync) }, 'Joint backups…'),
       h('button', { type: 'button', class: 'btn-secondary', onclick: () => doExport(false, 'joint') }, 'Download joint export'),
       h('button', { type: 'button', class: 'btn-ghost', onclick: turnJointOff }, 'Turn off on this device')));
 }
@@ -4645,6 +4666,149 @@ function turnJointOn() {
       toast(`Joint account: ${err.message}`, 'error');
     }
   })();
+}
+
+// ---- v0.16.2 sharing the joint account, and joining one. Same window, one or the other.
+
+function jointSheet(title, ...body) {
+  const dlg = $('jointShareDialog');
+  dlg.replaceChildren(h('div', { class: 'sheet-body' },
+    h('header', { class: 'sheet-head' }, h('h2', {}, peopleIcon(18), ` ${title}`),
+      h('button', { type: 'button', class: 'btn-ghost icon-btn', 'aria-label': 'Close', onclick: () => dlg.close() }, '✕')),
+    ...body));
+  openDialog(dlg);
+}
+
+/** Show at once that a press was taken, and take no second one. Returns what puts the button back. */
+function busy(button, label) {
+  const before = button.textContent;
+  button.disabled = true;
+  button.textContent = label;
+  return () => { button.disabled = false; button.textContent = before; };
+}
+
+/** Must be called straight from a tap: looking up who it's shared with may need Google's sign-in window. */
+function openShareDialog() {
+  const title = 'Share the joint account';
+  const fileId = jointSync.getState().fileId;
+  const withDrive = (fn) => jointSync.withSyncToken(fn, { interactive: true });
+  const sharesNow = () => withDrive((token) => syncDrive.listShares(token, fileId));
+  const draw = (shares, done = '') => {
+    const note = h('p', { class: `small joint-note${done ? '' : ' warn'}`, role: 'status', hidden: !done }, done ? `✓ ${done}` : '');
+    // Google is asked inside the press; the window redraws with the answer, or says here what went wrong
+    const change = (button, label, fn, message) => {
+      const back = busy(button, label);
+      withDrive(fn).then(sharesNow).then((next) => draw(next, message), (err) => { back(); note.className = 'small joint-note warn'; note.textContent = err.message; note.hidden = false; });
+    };
+    const email = h('input', { type: 'email', required: true, autocomplete: 'off', autocapitalize: 'off', placeholder: 'name@gmail.com' });
+    const stop = async (s, button) => {
+      if (!(await confirmBox('The joint account stops updating on their devices, and they can’t change it any more. They keep the copy they already have. Nothing changes on yours.',
+        { title: `Stop sharing with ${s.name || s.email}?`, okLabel: 'Stop sharing', danger: true }))) return;
+      change(button, 'Stopping…', (token) => syncDrive.unshareFile(token, fileId, s.id), `No longer shared with ${s.name || s.email}`);
+    };
+    const share = (e) => {
+      e.preventDefault();
+      const address = email.value.trim();
+      change(e.submitter ?? e.target.querySelector('[type=submit]'), 'Sharing…', (token) => syncDrive.shareFile(token, fileId, address), `Shared with ${address}`);
+    };
+    jointSheet(title, note,
+      shares.length ? h('ul', { class: 'link-list' }, shares.map((s) => h('li', { class: 'link-card' },
+        h('div', {}, h('strong', {}, s.name || s.email), s.name ? h('div', { class: 'muted small' }, s.email) : null,
+          s.canEdit ? null : h('p', { class: 'warn small' }, 'They can only view it. Stop sharing, then share it again from here.')),
+        h('button', { type: 'button', class: 'btn-secondary btn-small', onclick: (e) => stop(s, e.currentTarget) }, 'Stop sharing'))))
+        : h('p', { class: 'muted small' }, 'Not shared with anyone yet. Your own accounts are never shared, only the joint account.'),
+      shares.length ? h('div', { class: 'linked' },
+        h('p', {}, h('strong', {}, 'Now, on their phone')),
+        h('ol', { class: 'joint-steps' },
+          h('li', {}, 'In this app, with Google Drive sync on, open ⚙ Settings, then Joint account.'),
+          h('li', {}, 'Tap Join one that’s been shared with you, then Choose file.'),
+          h('li', {}, 'Sign in to their own Google account and pick joint.json.')),
+        h('p', {}, 'It has worked when the joint balance is the same on both your phones.'))
+        : null,
+      h('form', { class: 'joint-share-form', onsubmit: share },
+        h('label', { class: 'field' }, h('span', {}, shares.length ? 'Share with someone else' : 'The other person’s Google email'), email),
+        h('button', { type: 'submit', class: shares.length ? 'btn-secondary' : 'btn-primary' }, 'Share')));
+  };
+  const first = sharesNow();
+  jointSheet(title, h('p', { class: 'muted' }, 'Checking who it’s shared with…'));
+  first.then(draw, (err) => jointSheet(title, h('p', { class: 'small warn' }, err.message), h('button', { type: 'button', class: 'btn-secondary', onclick: openShareDialog }, 'Try again')));
+}
+
+const PICKER_ASKED = 'pickerAsked'; // a one-time number, so only the answer to our own question is accepted
+
+function openJoinDialog() {
+  jointSheet('Join a joint account',
+    h('ol', { class: 'joint-steps' },
+      h('li', {}, 'Ask the person who set it up to share it with you first, from Settings, Joint account in their app.'),
+      h('li', {}, 'Tap Choose file. Google opens: sign in to your own account.'),
+      h('li', {}, 'Pick joint.json. If you can’t see it, search for that name.')),
+    h('p', { class: 'muted small' }, 'You come straight back here afterwards.'),
+    h('button', { type: 'button', class: 'btn-primary', onclick: (e) => {
+      setTimeout(busy(e.currentTarget, 'Opening Google…'), 5000); // back again, in case Google's page is closed without an answer
+      const asked = { state: crypto.randomUUID(), at: Date.now() };
+      writePref(PICKER_ASKED, JSON.stringify(asked));
+      location.assign(pickerUrl({
+        clientId: GOOGLE_CLIENT_ID, scope: GOOGLE_SCOPE, state: asked.state, loginHint: sync.getState().email,
+        redirectUri: new URL('./', location.href).href,
+      }));
+    } }, 'Choose file'));
+}
+
+/** Back from the picker: take the answer, and the sign-in with it, out of the address at once. */
+function takePickerReturn() {
+  const address = { search: location.search, hash: location.hash };
+  if (!isPickerReturn(address)) return null;
+  history.replaceState(null, '', location.pathname);
+  let asked = null;
+  try { asked = JSON.parse(readPref(PICKER_ASKED, 'null')); } catch { /* not ours */ }
+  writePref(PICKER_ASKED, 'null');
+  return readPickerReturn(address, asked);
+}
+
+/** Everything is checked before anything on this device changes. */
+async function finishJoin(back) {
+  const no = (text) => { $('jointShareDialog').close(); alertBox(text, { title: 'Not joined' }); };
+  if (back.problem === 'unexpected') return no('Google’s answer didn’t match a request from this app, so it was ignored. Try Choose file again.');
+  if (back.problem) return no('No file was picked, so nothing has changed.');
+  const { token, fileId } = back;
+  jointSheet('Join a joint account', h('p', { role: 'status' }, 'Checking the file you picked…'));
+  try {
+    const mine = sync.getState().email;
+    const email = await syncDrive.whoAmI(token);
+    if (mine && email?.toLowerCase() !== mine.toLowerCase()) {
+      return no(`This app syncs with ${mine}, but the file was picked with ${email ?? 'an account that couldn’t be checked'}. Nothing has changed. Ask for it to be shared with ${mine}, then choose the file with that account.`);
+    }
+    const info = await syncDrive.fileInfo(token, fileId);
+    let ledger = null;
+    if (info) { try { ledger = parseImport(await syncDrive.download(token, fileId)).ledger; } catch (err) { if (err?.auth) throw err; /* not one of this app's files */ } }
+    const problem = joinProblem(info, ledger, isJointLedger);
+    if (problem) return no(problem);
+
+    const [saved, savedSync] = await Promise.all([loadJointLedger(), loadJointSyncState()]);
+    const again = Boolean(savedSync?.sharedIn && savedSync.fileId === fileId);
+    if (saved?.accounts.length && !again) {
+      return no('This device already has a different joint account. Turn that one off in Settings, Joint account, choose Remove joint data from this device, then join again.');
+    }
+    auth.adoptToken?.(token, back.expiresIn);
+    state.jointSettings = { ...state.jointSettings, enabled: true };
+    await saveJointSettings(state.jointSettings);
+    state.joint = again && saved ? saved : emptyJointLedger();
+    recombine();
+    jointSync = makeJointEngine();
+    await jointSync.init();
+    const r = await jointSync.join(token, { fileId, ownerName: info.ownerName });
+    render();
+    $('jointShareDialog').close();
+    if (r.status === 'conflicts') { openConflictDialog(jointSync); return undefined; }
+    if (!reachedDrive(r)) { toast(`Joint account: ${syncResultText(r, jointSync)}`, 'error'); return undefined; }
+    const today = todayIso();
+    const balances = state.joint.accounts.map((a) => `${a.name}: ${formatPence(balanceAsOf(state.ledger, a, today))} today`);
+    alertBox(`${balances.join('\n\n')}\n\nCheck that against the other person’s phone: it should be the same.\n\nNext, give your name so they can tell your payments apart. If any of your own payments match ones already on the joint account, you’ll be offered Link transfers there too.`,
+      { title: 'You’ve joined the joint account', okLabel: 'Next' }).then(() => { settingsPage = 'joint'; renderSettings(); openDialog($('settingsDialog')); });
+  } catch (err) {
+    no(`${err?.auth ? 'Google’s sign-in didn’t last long enough' : err.message}. Nothing on the joint account has changed. Try Choose file again.`);
+  }
+  return undefined;
 }
 
 async function turnJointOff() {
@@ -5332,6 +5496,7 @@ async function boot() {
     await sync.init();
     if (sync.isEnabled() || jointActive()) auth.preload?.(); // ready for a "Tap to sync"
     renderSyncChip();
+    if (pickerReturn) { const back = pickerReturn; pickerReturn = null; await finishJoin(back); } // v0.16.2, before the sync so it can use the same sign-in
     syncBoth();
   } catch (err) {
     toast(`Drive sync unavailable: ${err.message}`, 'error');
@@ -5342,4 +5507,5 @@ async function boot() {
   }
 }
 
+let pickerReturn = takePickerReturn(); // v0.16.2: kept in memory while a passphrase is asked for
 start();

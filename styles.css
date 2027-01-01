@@ -1192,5 +1192,10 @@ dialog.window .win-bar .arch-ro {
 .link-card { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
 .link-half { display: flex; align-items: center; gap: 10px; }
 .link-half-main { flex: 1; min-width: 0; display: grid; overflow-wrap: anywhere; }
+/* v0.16.2 sharing and joining */
+.joint-choice { display: grid; gap: 4px; justify-items: start; }
+.joint-steps { margin: 6px 0; padding-left: 22px; display: grid; gap: 6px; }
+.joint-share-form { display: grid; gap: 10px; margin-top: 12px; }
+.joint-share-form input { font: inherit; font-size: 16px; padding: 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--text); }
 .joint-name-row { display: flex; gap: 8px; }
 .joint-name-row input { flex: 1; min-width: 0; }
