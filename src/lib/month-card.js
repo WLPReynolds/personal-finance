@@ -84,7 +84,7 @@ export function spentBetween(ledger, accountIds, fromIso, toIso) {
   let total = 0;
   for (const t of ledger.transactions) {
     if (!ids.has(t.accountId) || t.date < fromIso || t.date > toIso) continue;
-    if (t.isProjected || t.isStatement || t.skipped || t.kind === 'note' || t.transferId) continue;
+    if (t.isProjected || t.isStatement || t.skipped || t.kind === 'note' || t.transferId || t.link) continue; // v0.16.0: a linked half is a transfer, paired up or not
     if (t.direction === 'debit') total += t.amount;
     else if (REFUNDABLE.has(types.get(t.accountId))) total -= t.amount; // a refund on a card or loan
   }
@@ -127,10 +127,12 @@ export function spendComparison(ledger, accountIds, today) {
 /**
  * Money going out over the next `days` days (today included): bills and other
  * payments to the outside world, plus card and loan payments; not moves between
- * your own other accounts (pots, envelopes, ring-fencing). Projected entries
+ * your own other accounts (pots, envelopes, ring-fencing). v0.16.0: money into a
+ * joint account (`jointIds`) is listed, as it was before those were transfers.
+ * Projected entries
  * from today, confirmed ones dated after today (today's have happened).
  */
-export function comingUp(view, today, days = 7) {
+export function comingUp(view, today, days = 7, jointIds = new Set()) {
   const last = addDays(today, days - 1);
   const types = new Map(view.accounts.map((a) => [a.id, a.type]));
   const legs = new Map();
@@ -142,7 +144,8 @@ export function comingUp(view, today, days = 7) {
     if (t.ringFenceOf) continue;
     if (t.transferId) {
       const other = legs.get(`${t.transferId}|credit`);
-      if (!other || !REFUNDABLE.has(types.get(other.accountId))) continue; // only paying a card or loan
+      const intoJoint = other && jointIds.has(other.accountId) && !jointIds.has(t.accountId);
+      if (!other || !(intoJoint || REFUNDABLE.has(types.get(other.accountId)))) continue; // only paying a card, a loan or a joint account
     } else if (types.get(t.accountId) === 'credit') {
       continue; // a spend on a card is paid with the card's payment, which is listed
     }

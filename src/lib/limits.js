@@ -19,7 +19,7 @@
  * screen, asks first. On screen, every balance past a line is flagged.
  * Pure functions, no I/O.
  */
-import { accountRunning, balanceAsOf } from './ops.js';
+import { accountRunning, balanceAsOf, signedOpening, toDisplay } from './ops.js';
 
 export const isLoan = (a) => a?.type === 'loan';
 /** Accounts shown as "Owed £x" rather than a balance. */
@@ -76,6 +76,32 @@ export function balanceProblems(view, account, fromIso, toIso) {
 }
 
 /**
+ * balanceAsOf for many dates on one account: every day's closing balance is
+ * added up once, then looked up. Same rules: skipped entries count for nothing.
+ * @returns {(dateIso: string) => number}
+ */
+function closingBalances(view, account) {
+  const moved = new Map();
+  for (const t of view.transactions) {
+    if (t.accountId !== account.id || t.skipped) continue;
+    moved.set(t.date, (moved.get(t.date) ?? 0) + (t.direction === 'credit' ? t.amount : -t.amount));
+  }
+  const dates = [...moved.keys()].sort();
+  let signed = signedOpening(account);
+  const closing = dates.map((d) => toDisplay(account, (signed += moved.get(d))));
+  const opening = toDisplay(account, signedOpening(account));
+  return (iso) => {
+    let lo = 0;
+    let hi = dates.length; // first date after iso
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (dates[mid] <= iso) lo = mid + 1; else hi = mid;
+    }
+    return lo ? closing[lo - 1] : opening;
+  };
+}
+
+/**
  * The warnings a change should give. Day by day, within the dates shown: a
  * day counts when the change makes that day's closing balance WORSE (or
  * reaches a worse line) and it is past a line. For each line, the first such
@@ -95,15 +121,17 @@ export function newLimitProblems(beforeView, afterView, fromIso, toIso) {
       const d = r.transaction.date;
       if (d > fromIso && d <= toIso && r.transaction.kind !== 'note') rows.push({ date: d, tx: r.transaction });
     }
+    const closeNow = closingBalances(afterView, account);
+    const closeWas = prevAcc ? closingBalances(beforeView, prevAcc) : null;
     const first = {};
     const seen = new Set();
     for (const row of rows) {
       if (seen.has(row.date)) continue; // one look per day, at its closing balance
       seen.add(row.date);
-      const now = balanceAsOf(afterView, account, row.date);
+      const now = closeNow(row.date);
       const level = balanceLevel(account, now);
       if (!level || first[level]) continue;
-      const was = prevAcc ? balanceAsOf(beforeView, prevAcc, row.date) : null;
+      const was = closeWas ? closeWas(row.date) : null;
       const wasLevel = prevAcc ? balanceLevel(prevAcc, was) : null;
       const madeWorse = was === null || worse(account, now, was) || !wasLevel || LEVELS[level].severity > LEVELS[wasLevel].severity;
       if (!madeWorse) continue;

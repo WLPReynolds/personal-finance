@@ -5,7 +5,7 @@
  * phone still on the old version" problem. Bump VERSION on each deploy
  * anyway so old caches get cleaned up.
  */
-const VERSION = '0.15.34';
+const VERSION = '0.16.0';
 const CACHE = `finance-tracker-${VERSION}`;
 const SHELL = [
   './',
@@ -21,6 +21,7 @@ const SHELL = [
   'src/lib/sync-engine.js',
   'src/lib/sync-core.js',
   'src/lib/joint.js',
+  'src/lib/links.js',
   'src/lib/shared-auth.js',
   'src/lib/limits.js',
   'src/lib/cover.js',

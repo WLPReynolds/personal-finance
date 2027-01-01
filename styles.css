@@ -1181,3 +1181,16 @@ dialog.window .win-bar .arch-ro {
 .mc-bill-desc { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mc-bill-desc .small { margin-left: 6px; }
 .mc-bill-amt { font-variant-numeric: tabular-nums; font-weight: 600; text-align: right; }
+
+/* v0.16.0 linked transfers with a joint account */
+.link-tag.off { color: var(--warn-text); font-weight: 700; }
+.link-tag.note { font-style: italic; }
+.link-panel { display: grid; gap: 6px; }
+.link-panel p, .link-offer p { margin: 0; }
+.link-offer { display: grid; gap: 8px; justify-items: start; }
+.link-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.link-card { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
+.link-half { display: flex; align-items: center; gap: 10px; }
+.link-half-main { flex: 1; min-width: 0; display: grid; overflow-wrap: anywhere; }
+.joint-name-row { display: flex; gap: 8px; }
+.joint-name-row input { flex: 1; min-width: 0; }

@@ -9,15 +9,16 @@
  * owns its account, and only a ledger that really changed is saved.
  *
  * Rules the split enforces (see JOINT-STAGE1-DESIGN.md):
- *  - Nothing may link the two files in v0.14. A transfer, recurring item or
- *    setting that points at an account in the OTHER file is refused —
- *    otherwise the next merge would quietly turn a cross-file transfer into
- *    two loose entries. Linked transfers come in v0.15 with their own field.
+ *  - A transfer, recurring item or setting that points at an account in the
+ *    OTHER file is refused — otherwise the next merge would quietly turn a
+ *    cross-file transfer into two loose entries. The one way across is `link`
+ *    (v0.16.0, lib/links.js), which is checked here.
  *  - A change can never remove the joint account itself.
  * Pure functions, no I/O.
  */
 import { emptyLedger, addAccount } from './ops.js';
 import { fingerprint } from './sync-core.js';
+import { XLINK, inStep, isCrossTransfer, linkPairs, showItem, storeItem, stampRevs } from './links.js';
 
 export const JOINT_FOLDER_NAME = 'Finance Joint';
 export const JOINT_FILE_NAME = 'joint.json';
@@ -41,16 +42,56 @@ export function addJointAccount(ledger, { openingBalance, openingDate, name = JO
   return addAccount(ledger, { name, type: 'current', institution: JOINT_INSTITUTION, openingBalance, openingDate }).ledger;
 }
 
-/** The ledger the screens draw from: joint accounts first, then personal. Never saved. */
-export function combineLedgers(personal, joint) {
+/**
+ * The ledger the screens draw from. Never saved.
+ * v0.16.0: `person` (this device's person, links.js) makes matching linked halves
+ * read as one transfer and their own recurring contributions as transfers.
+ * `after` = id of the personal account the joint accounts follow (this device's
+ * choice); none, or one that has gone, puts them first.
+ */
+export function combineLedgers(personal, joint, { person = null, after = null } = {}) {
   if (!joint) return personal;
+  const personalIds = new Set(personal.accounts.map((a) => a.id));
+  const at = personal.accounts.findIndex((a) => a.id === after) + 1;
+  const paired = new Map();
+  for (const [id, { p, j }] of linkPairs(personal.transactions, joint.transactions)) {
+    if (p && j && inStep(p, j)) { paired.set(p, XLINK + id); paired.set(j, XLINK + id); }
+  }
+  const show = (t) => (paired.has(t) ? { ...t, transferId: paired.get(t) } : t);
+  // an item that has just moved to the joint file can briefly be in both: the joint one counts
+  const jointItems = new Set(joint.scheduledItems.map((r) => r.id));
   return {
     ...personal,
-    accounts: [...joint.accounts, ...personal.accounts],
-    transactions: [...personal.transactions, ...joint.transactions],
+    accounts: [...personal.accounts.slice(0, at), ...joint.accounts, ...personal.accounts.slice(at)],
+    transactions: [...personal.transactions.map(show), ...joint.transactions.map(show)],
     transfers: [...personal.transfers, ...joint.transfers],
-    scheduledItems: [...personal.scheduledItems, ...joint.scheduledItems],
+    scheduledItems: [...personal.scheduledItems.filter((r) => !jointItems.has(r.id)), ...joint.scheduledItems.map((r) => showItem(r, person, personalIds))],
   };
+}
+
+/**
+ * v0.16.0: ▲/▼ in the accounts list. The joint accounts move as one group, and
+ * only this device's position for them changes. Your own accounts swap among
+ * themselves; stepping past the joint group moves the group instead.
+ * @returns {{ order: string[]|null, after: string|null }} order = a new order for your own accounts, or null
+ */
+export function moveInDisplay(accounts, jointIds, id, delta) {
+  const own = accounts.filter((a) => !jointIds.has(a.id)).map((a) => a.id);
+  const first = accounts.findIndex((a) => jointIds.has(a.id));
+  const slot = first < 0 ? 0 : accounts.slice(0, first).length; // how many of your own come before the group
+  const afterSlot = (n, order = own) => (n > 0 ? order[n - 1] : null);
+  const same = { order: null, after: afterSlot(slot) };
+  if (jointIds.has(id)) {
+    const n = slot + delta;
+    return n < 0 || n > own.length ? same : { order: null, after: afterSlot(n) };
+  }
+  const i = own.indexOf(id);
+  if (jointIds.size && ((delta < 0 && i === slot) || (delta > 0 && i === slot - 1))) return { order: null, after: afterSlot(slot - delta) };
+  const k = i + delta;
+  if (i < 0 || k < 0 || k >= own.length) return same;
+  const order = [...own];
+  [order[i], order[k]] = [order[k], order[i]];
+  return { order, after: afterSlot(slot, order) };
 }
 
 /** Every `…AccountId` field on a record except `accountId` (which decides the owner). */
@@ -63,8 +104,14 @@ function otherAccountRefs(rec) {
  * @returns {{ personal: object, joint: object, personalChanged: boolean, jointChanged: boolean }}
  * @throws {CrossLedgerError} when the change would link the two files
  */
-export function splitLedger(combined, { personal, joint }) {
+export function splitLedger(shown, { personal, joint }) {
   const jointIds = new Set(joint.accounts.map((a) => a.id));
+  // v0.16.0: take the display-only links off again
+  const combined = {
+    ...shown,
+    transactions: shown.transactions.map((t) => (isCrossTransfer(t) ? { ...t, transferId: null } : t)),
+    scheduledItems: shown.scheduledItems.map((r) => storeItem(r, jointIds)),
+  };
   const personalIds = new Set(combined.accounts.map((a) => a.id).filter((id) => !jointIds.has(id)));
   const isJointAcc = (id) => jointIds.has(id);
 
@@ -81,7 +128,12 @@ export function splitLedger(combined, { personal, joint }) {
   const place = (key, rec, inJoint, what) => {
     const others = inJoint ? personalIds : jointIds;
     if (otherAccountRefs(rec).some((id) => others.has(id))) {
-      throw new CrossLedgerError(`${what} can’t link your own accounts and the Joint account yet — that comes in the next version. Enter it as money out of one and money into the other.`);
+      throw new CrossLedgerError(`${what} can’t point at an account in the other file. Enter it as a new transfer instead.`);
+    }
+    // the one allowed reference across: it must name the other file, and an account that isn't in this one
+    const l = rec.link;
+    if (l?.accountId && (l.ledger !== (inJoint ? 'personal' : 'joint') || (inJoint ? jointIds : personalIds).has(l.accountId))) {
+      throw new CrossLedgerError(`${what} has a link that doesn’t point at the other file.`);
     }
     out[inJoint ? 'joint' : 'personal'][key].push(rec);
   };
@@ -97,7 +149,7 @@ export function splitLedger(combined, { personal, joint }) {
     if (!t.transferId) continue;
     const j = isJointAcc(t.accountId);
     if (legOwner.has(t.transferId) && legOwner.get(t.transferId) !== j) {
-      throw new CrossLedgerError('A transfer can’t link your own accounts and the Joint account yet — that comes in the next version. Enter it as money out of one and money into the other.');
+      throw new CrossLedgerError('This transfer can’t be moved between your own accounts and a joint one. Delete it and enter it as a new transfer.');
     }
     legOwner.set(t.transferId, j);
   }
@@ -105,6 +157,10 @@ export function splitLedger(combined, { personal, joint }) {
   if (joint.accounts.length && !out.joint.accounts.length) {
     throw new CrossLedgerError('The Joint account can’t be removed here. Turn the joint account off in ⚙ instead.');
   }
+
+  const stamped = stampRevs({ personal: out.personal.transactions, joint: out.joint.transactions }, { personal: personal.transactions, joint: joint.transactions });
+  out.personal.transactions = stamped.personal;
+  out.joint.transactions = stamped.joint;
 
   const nextPersonal = { ...personal, ...out.personal };
   const nextJoint = { ...joint, ...out.joint };
@@ -118,7 +174,7 @@ export function splitLedger(combined, { personal, joint }) {
   };
 }
 
-/** Accounts an entry on `accountId` may transfer to (v0.14: same file only). */
+/** Accounts in the same file as `accountId`. */
 export function sameLedgerAccounts(accounts, accountId, jointIds) {
   const j = jointIds.has(accountId);
   return accounts.filter((a) => jointIds.has(a.id) === j);

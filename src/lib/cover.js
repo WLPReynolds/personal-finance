@@ -14,7 +14,7 @@
  *    after that it has to keep matching the bank, so a new one is added.
  *  - FROM WHERE: own current / savings accounts that can spare it on every day
  *    shown, not just that day. Ring-fenced ticket money and money in envelopes
- *    isn't spare. The joint account is left out until linked transfers (v0.16.0).
+ *    isn't spare. The joint accounts are left out, as a source and as something to cover (Wayne, 1 Jan).
  *
  * A Sad Bank transfer is recognised by its description, so ones typed in by
  * hand count; nothing extra is stored. Later dips are reported, not covered
@@ -51,11 +51,11 @@ function daysOf(view, accountId, fromIso, toIso) {
 }
 
 /** Sad Bank transfers into this account that haven't happened yet, soonest first. */
-function stillToCome(ledger, accountId, today) {
+function stillToCome(ledger, accountId, today, excludeIds) {
   return ledger.transactions
     .filter((t) => t.accountId === accountId && t.direction === 'credit' && t.date > today && isSadBank(t))
     .map((t) => legs(ledger, t.transferId))
-    .filter(({ from, to }) => from && to && !from.reconciled && !to.reconciled && canGive(ledger.accounts.find((a) => a.id === from.accountId)))
+    .filter(({ from, to }) => from && to && !excludeIds.has(from.accountId) && !from.reconciled && !to.reconciled && canGive(ledger.accounts.find((a) => a.id === from.accountId)))
     .sort((a, b) => a.to.date.localeCompare(b.to.date));
 }
 
@@ -81,7 +81,7 @@ export function coverPlans(ledger, before, after, problems, { today, excludeIds 
   const { account, date: dipDate } = problem;
   const fresh = { account, dipDate, date: later(dayBefore(dipDate), today), amount: roundUp(-problem.balance), existing: null };
 
-  const coming = stillToCome(ledger, account.id, today);
+  const coming = stillToCome(ledger, account.id, today, excludeIds);
   const pick = coming.filter((c) => c.to.date <= dipDate).at(-1) ?? coming[0];
   if (!pick) return [fresh];
   const { transferId, date: was, amount: wasAmount } = pick.to;
