@@ -4,7 +4,18 @@ Personal finance PWA — replaces the Budget/Monzo Pots/Holiday Spends spreadshe
 Same pattern as the ticket tracker: static PWA on GitHub Pages, deployed
 manually via the GitHub web UI, zero npm dependencies.
 
-## Status: v0.15.32 — PDF label on receipt tiles; v0.15.31 — Expense receipts in your own Drive; v0.15.9 — PDF receipts, line icons; v0.15.8 — Expense claims, neutral first-run setup, iPhone ≡ install step; v0.15.6 — An open tab notices a newer version; v0.15.5 — Export pills only for accounts with data in the dates; v0.15.4 — Export to Excel; v0.15.3 — Weekly and Fortnightly repeats; v0.15.2 — Find shows only the account pills with a match; v0.15.1 — History search shows only accounts with a match; v0.15.0 — Find: history + live in one search; v0.14.10: history search from 3 letters; v0.14.9: history window; v0.14.8: history imported from Excel (read only); v0.14.6: ring-fenced money back fix, grid order
+## Status: v0.15.33 — Cover a dip from savings (“For sad bank”); v0.15.32 — PDF label on receipt tiles; v0.15.31 — Expense receipts in your own Drive; v0.15.9 — PDF receipts, line icons; v0.15.8 — Expense claims, neutral first-run setup, iPhone ≡ install step; v0.15.6 — An open tab notices a newer version; v0.15.5 — Export pills only for accounts with data in the dates; v0.15.4 — Export to Excel; v0.15.3 — Weekly and Fortnightly repeats; v0.15.2 — Find shows only the account pills with a match; v0.15.1 — History search shows only accounts with a match; v0.15.0 — Find: history + live in one search; v0.14.10: history search from 3 letters; v0.14.9: history window; v0.14.8: history imported from Excel (read only); v0.14.6: ring-fenced money back fix, grid order
+
+**v0.15.33: cover a dip from savings.** When saving something would take a current account below £0, the
+warning also offers **Cover it from savings**: a linked “For sad bank” transfer, the day before the dip
+(today if it dips today), rounded up to the next £5, saved together with the change.
+- Only your own current and savings accounts that can spare the amount on every day shown are listed, with
+  what each would have left. Ring-fenced ticket money and money in envelopes isn't counted as spare. Not the
+  joint account yet (v0.16.0).
+- A Sad Bank transfer still to come (dated after today, not ticked) is **increased**, and brought forward if
+  the dip comes first; or tick to add a separate one. It's recognised by “sad bank” in the description, so
+  ones typed in by hand count.
+- If the account would still dip on a later day, it says so; it doesn't move that money early.
 
 **v0.15.32:** a PDF receipt's tile is a page with a red **PDF** label. A receipt still only in Drive shows
 what it is (PDF or picture) with a small cloud, instead of just a cloud.
@@ -603,6 +614,7 @@ just clears the old offline cache.
 - `src/lib/tracker-estimates.js` — the ticket tracker's published figures: file checks, lookup by month, reading from Drive (v0.11); the ticket list (v0.13)
 - `src/lib/joint.js` — joint account (v0.14): its own ledger; combine personal + joint for display, split every change back to the file that owns it, refuse anything that would link the two
 - `src/lib/limits.js` — v0.14 overdraft/credit limits: which line a balance has crossed, problems over a date range, which ones a change creates, the loan transfer-out block
+- `src/lib/cover.js` — v0.15.33 “For sad bank”: when, how much and from where to cover a dip, and increasing a transfer that's still to come
 - `src/lib/shared-auth.js` — one Google sign-in request shared by the personal and joint sync engines (v0.14)
 - `src/lib/tickets.js` — ticket purchases: settings, projected tickets, confirm, ring-fence, money back before the card payment (v0.13)
 - `src/google-auth.js` — Google sign-in (GIS token client; tap-only)

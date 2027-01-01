@@ -545,6 +545,16 @@ body.mode-grid .topbar { position: static; }
 .msg-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; padding-top: 4px; }
 .msg-actions button { flex: 1 1 120px; } /* big, equal tap targets on a phone */
 .msg-danger { background: var(--danger); color: var(--primary-text); }
+/* v0.15.33 "Cover it from savings", inside the overdraft warning */
+.cover { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
+.cover h3, .cover p { margin: 0; }
+.cover h3 { font-size: 15px; }
+.cover-what { font-size: 14px; line-height: 1.4; }
+.cover-list { display: grid; gap: 6px; max-height: 30dvh; overflow-y: auto; }
+.cover-row { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); cursor: pointer; }
+.cover-row input { width: 18px; height: 18px; flex: none; }
+.cover-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.cover-later { font-weight: 600; }
 @media (min-width: 640px) {
   dialog.msgbox { width: 420px; }
   .msg-actions button { flex: 0 0 auto; min-width: 110px; }
