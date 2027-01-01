@@ -20,7 +20,7 @@
  */
 export const GOOGLE_CLIENT_ID = '130585374763-he5hjhlgigril8otmlcalp4llonefl4e.apps.googleusercontent.com';
 // drive.file: the app can only see files it created itself — not the rest of your Drive.
-const SCOPE = 'https://www.googleapis.com/auth/drive.file';
+export const GOOGLE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const TOKEN_KEY = 'ft.googleToken';
 const HINT_KEY = 'ft.googleLoginHint';
 const TIMEOUT_MS = 2 * 60 * 1000; // first-time consent can take a while to read
@@ -66,6 +66,13 @@ export function useTokenStore(store) {
 export function restoreToken(c) {
   if (c && typeof c.token === 'string' && c.expiry > Date.now()) { token = c.token; expiry = c.expiry; }
 }
+/** v0.16.2: a token that came back with the file picker's answer, cached like any other. */
+export function adoptToken(accessToken, expiresIn) {
+  token = accessToken;
+  expiry = Date.now() + expiresIn * 1000 - 60 * 1000;
+  lastError = null;
+  saveCache();
+}
 /** Drop any token cached in localStorage (it may predate turning the lock on). */
 export function forgetLocalToken() {
   try { localStorage.removeItem(TOKEN_KEY); } catch { /* ignore */ }
@@ -81,7 +88,7 @@ function ensureClient() {
   if (!window.google?.accounts?.oauth2) return null;
   const config = {
     client_id: GOOGLE_CLIENT_ID,
-    scope: SCOPE,
+    scope: GOOGLE_SCOPE,
     callback: () => {}, // replaced per request
     error_callback: (err) => activeErrorHandler?.(err),
   };
@@ -189,4 +196,4 @@ export function setLoginHint(email) {
   } catch { /* not critical */ }
 }
 
-export const googleAuth = { getToken, hasValidToken, clearToken, setLoginHint, lastAuthError, preload: loadGoogleScript, useTokenStore, restoreToken, forgetLocalToken };
+export const googleAuth = { getToken, hasValidToken, clearToken, setLoginHint, lastAuthError, preload: loadGoogleScript, useTokenStore, restoreToken, adoptToken, forgetLocalToken };

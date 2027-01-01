@@ -78,7 +78,7 @@ def connect(pg):
     open_settings(pg); settings_click(pg, '#settingsDialog button:has-text("Connect Google Drive")')
     pg.wait_for_function('() => /Synced/.test(document.getElementById("syncChip").textContent)', timeout=8000)
 def joint_on(pg):
-    open_settings(pg); settings_click(pg, '#settingsDialog .joint-section button:has-text("Turn on")')
+    open_settings(pg); settings_click(pg, '#settingsDialog .joint-section button.joint-on')
 def set_name(pg, name):
     open_settings(pg, 'joint'); pg.fill('#settingsDialog .joint-name input', name); pg.click('#settingsDialog .joint-name button'); toast_has(pg, 'Name saved'); close_settings(pg)
 

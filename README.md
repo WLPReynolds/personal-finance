@@ -4,7 +4,18 @@ Personal finance PWA — replaces the Budget/Monzo Pots/Holiday Spends spreadshe
 Same pattern as the ticket tracker: static PWA on GitHub Pages, deployed
 manually via the GitHub web UI, zero npm dependencies.
 
-## Status: v0.16.1 — File picker test page (`picker-test/`, temporary); v0.16.0 — Linked transfers with the joint account; v0.15.34 — Deletes that also warn go through; v0.15.33 — Cover a dip from savings (“For sad bank”); v0.15.32 — PDF label on receipt tiles; v0.15.31 — Expense receipts in your own Drive; v0.15.9 — PDF receipts, line icons; v0.15.8 — Expense claims, neutral first-run setup, iPhone ≡ install step; v0.15.6 — An open tab notices a newer version; v0.15.5 — Export pills only for accounts with data in the dates; v0.15.4 — Export to Excel; v0.15.3 — Weekly and Fortnightly repeats; v0.15.2 — Find shows only the account pills with a match; v0.15.1 — History search shows only accounts with a match; v0.15.0 — Find: history + live in one search; v0.14.10: history search from 3 letters; v0.14.9: history window; v0.14.8: history imported from Excel (read only); v0.14.6: ring-fenced money back fix, grid order
+## Status: v0.16.2 — Share the joint account, or join one; v0.16.1 — File picker test page (`picker-test/`, temporary); v0.16.0 — Linked transfers with the joint account; v0.15.34 — Deletes that also warn go through; v0.15.33 — Cover a dip from savings (“For sad bank”); v0.15.32 — PDF label on receipt tiles; v0.15.31 — Expense receipts in your own Drive; v0.15.9 — PDF receipts, line icons; v0.15.8 — Expense claims, neutral first-run setup, iPhone ≡ install step; v0.15.6 — An open tab notices a newer version; v0.15.5 — Export pills only for accounts with data in the dates; v0.15.4 — Export to Excel; v0.15.3 — Weekly and Fortnightly repeats; v0.15.2 — Find shows only the account pills with a match; v0.15.1 — History search shows only accounts with a match; v0.15.0 — Find: history + live in one search; v0.14.10: history search from 3 letters; v0.14.9: history window; v0.14.8: history imported from Excel (read only); v0.14.6: ring-fenced money back fix, grid order
+
+**v0.16.2: sharing the joint account** (design: Project doc `claude/joint-account-sharing-design.md`).
+- **Settings > Joint account** now starts with **Set up a new joint account** or **Join one that's been shared with you**.
+- The person whose Drive holds it shares it from the app (**Share it with the other person…**), by Google email, and can
+  stop sharing there. Only `joint.json` is shared.
+- Joining opens Google's full-page file picker (`src/lib/picker.js`). The in-page one needs third-party cookies, which
+  installed iPhone apps block. The picked file is checked before anything on the device changes.
+- A device that joined syncs straight to that file by id. It never creates a joint file or folder, and makes no joint
+  backups: those come from the devices of the person whose Drive it's in.
+- Google Cloud: the Picker API is enabled, and `https://finance.slightlygood.app/` is an authorised redirect address
+  on the OAuth client. No API key.
 
 **v0.16.0: linked transfers with the joint account** (design: Project doc `claude/v0.16.0-design.md`).
 - A transfer between one of your own accounts and the joint account is one action. Each file keeps its own
@@ -632,6 +643,7 @@ just clears the old offline cache.
 - `src/lib/vault.js` — passphrase lock: key derivation, key wrapping, value encryption (v0.10)
 - `src/lib/tracker-estimates.js` — the ticket tracker's published figures: file checks, lookup by month, reading from Drive (v0.11); the ticket list (v0.13)
 - `src/lib/joint.js` — joint account (v0.14): its own ledger; combine personal + joint for display, split every change back to the file that owns it, refuse anything that would link the two
+- `src/lib/picker.js` — v0.16.2 Google's full-page file picker: its address, reading its answer, and why a picked file can't be joined
 - `src/lib/limits.js` — v0.14 overdraft/credit limits: which line a balance has crossed, problems over a date range, which ones a change creates, the loan transfer-out block
 - `src/lib/links.js` — v0.16.0 linked transfers across personal.json and joint.json: making, matching, carrying changes over, and linking older entries
 - `src/lib/cover.js` — v0.15.33 “For sad bank”: when, how much and from where to cover a dip, and increasing a transfer that's still to come

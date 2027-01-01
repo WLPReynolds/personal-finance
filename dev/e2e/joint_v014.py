@@ -61,13 +61,13 @@ try:
 
         # ---- off by default: nothing joint anywhere
         st = settings_text(desk, 'joint')
-        check('off by default: ⚙ offers "Turn on"', 'Joint account' in st and desk.locator('#settingsDialog .joint-section button:has-text("Turn on")').count() == 1)
+        check('off by default: ⚙ offers "Turn on"', 'Joint account' in st and desk.locator('#settingsDialog .joint-section button.joint-on').count() == 1)
         check('off: no joint records on this device', not any(k.startswith('joint') for k in idb_keys(desk)), idb_keys(desk))
         check('off: no joint dot on the chip', joint_dot(desk) is None)
         check('off: no joint file on Drive', named('joint.json') == [])
 
         # ---- turn on (first device): file made, then the opening balance asked for
-        settings_click(desk, '#settingsDialog .joint-section button:has-text("Turn on")')
+        settings_click(desk, '#settingsDialog .joint-section button.joint-on')
         desk.wait_for_selector('#settingsDialog .joint-setup', timeout=8000)
         check('turn on → joint.json made in its own "Finance Joint" folder', len(named('joint.json')) == 1 and folder_name(named('joint.json')[0]) == 'Finance Joint', [folder_name(f) for f in named('joint.json')])
         check('setup form defaults the date to your opening date (1 Oct 2026)', desk.input_value('#settingsDialog .joint-setup input[type=date]') == '2026-10-01')
@@ -151,7 +151,7 @@ try:
         tabs = phone.eval_on_selector_all('.tab-name', 'els => els.map(e => e.textContent)')
         check('phone: joint off there → no joint tab', 'Joint account' not in tabs, tabs)
         open_settings(phone)
-        settings_click(phone, '#settingsDialog .joint-section button:has-text("Turn on")')
+        settings_click(phone, '#settingsDialog .joint-section button.joint-on')
         toast_has(phone, 'Joint account on')
         check('phone: turning on found the existing file (no second file, no setup form)', len(named('joint.json')) == 1 and phone.locator('#settingsDialog .joint-setup').count() == 0)
         close_settings(phone)
@@ -208,7 +208,7 @@ try:
         hide_toast(desk); desk.click('#syncChip'); toast_has(desk, 'Synced with Google Drive')
         check('off: chip tap syncs personal only (old message)', True)
         open_settings(desk)
-        settings_click(desk, '#settingsDialog .joint-section button:has-text("Turn on")')
+        settings_click(desk, '#settingsDialog .joint-section button.joint-on')
         toast_has(desk, 'Joint account on')
         close_settings(desk)
         check('back on: joint column back with the phone’s change', 'Joint account' in desk.text_content('.acc-head >> nth=0') and '34.00' in desk.text_content('table.grid'))
@@ -234,7 +234,7 @@ try:
 
         # ---- erase on the phone: joint goes too (local only)
         open_settings(phone)
-        settings_click(phone, '#settingsDialog .joint-section button:has-text("Turn on")')
+        settings_click(phone, '#settingsDialog .joint-section button.joint-on')
         toast_has(phone, 'Joint account on')
         settings_click(phone, '#settingsDialog button:has-text("Erase all data on this device")')
         phone.wait_for_selector('.setup-form', timeout=8000)
@@ -248,7 +248,7 @@ try:
         open_settings(dark)
         settings_click(dark, '#settingsDialog button:has-text("Connect Google Drive")')
         dark.wait_for_selector('table.grid', timeout=8000)
-        settings_click(dark, '#settingsDialog .joint-section button:has-text("Turn on")')
+        settings_click(dark, '#settingsDialog .joint-section button.joint-on')
         toast_has(dark, 'Joint account on')
         close_settings(dark)
         dark.screenshot(path=f'{OUT}/v014-5-desk-dark.png')

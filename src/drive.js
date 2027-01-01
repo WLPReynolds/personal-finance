@@ -65,6 +65,39 @@ export const googleDrive = {
     return f.trashed ? null : { id: f.id, version: String(f.version) };
   },
 
+  /** v0.16.2: who a file belongs to and what this person may do with it, or null if it can't be seen. */
+  async fileInfo(token, id) {
+    const resp = await call(token, `${API}/files/${q(id)}?fields=name,ownedByMe,trashed,capabilities(canEdit),owners(displayName)`);
+    if (resp.status === 404) return null;
+    if (!resp.ok) throw await failed(resp, 'file check');
+    const f = await resp.json();
+    return f.trashed ? null : { name: f.name, ownedByMe: Boolean(f.ownedByMe), canEdit: Boolean(f.capabilities?.canEdit), ownerName: f.owners?.[0]?.displayName ?? null };
+  },
+
+  /** v0.16.2: who else one of the app's own files is shared with → [{ id, email, name, canEdit }]. */
+  async listShares(token, id) {
+    const resp = await call(token, `${API}/files/${id}/permissions?fields=permissions(id,type,role,emailAddress,displayName,deleted)&pageSize=100`);
+    if (!resp.ok) throw await failed(resp, 'sharing check');
+    return ((await resp.json()).permissions ?? [])
+      .filter((p) => p.type === 'user' && p.role !== 'owner' && !p.deleted)
+      .map((p) => ({ id: p.id, email: p.emailAddress ?? '', name: p.displayName ?? '', canEdit: p.role === 'writer' }));
+  },
+
+  /** v0.16.2: lets one person, by Google email, read and change the file. No email is sent: the app shows the next steps. */
+  async shareFile(token, id, email) {
+    const resp = await call(token, `${API}/files/${id}/permissions?sendNotificationEmail=false&fields=id`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'user', role: 'writer', emailAddress: email }),
+    });
+    if (!resp.ok) throw await failed(resp, 'sharing');
+  },
+
+  async unshareFile(token, id, shareId) {
+    const resp = await call(token, `${API}/files/${id}/permissions/${q(shareId)}`, { method: 'DELETE' });
+    if (!resp.ok && resp.status !== 404) throw await failed(resp, 'stop sharing');
+  },
+
   async findFile(token, folderId, name) {
     const query = `${lit(folderId)} in parents and name=${lit(name)} and trashed=false`;
     const resp = await call(token, `${API}/files?q=${q(query)}&fields=files(id,version)&orderBy=createdTime&spaces=drive`);
